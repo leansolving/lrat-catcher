@@ -19,7 +19,8 @@ Two modes:
   `Main.lean` composes the steps to `base_unsat : base.Unsat` with one
   `native_decide` axiom per chunk and nothing else.
 * `derive` — the certificate is a *derivation* `F ⊢ F′` (no empty clause;
-  e.g. a presolve trace). Emits `fprime.cnf` (the derived formula, original
+  e.g. a presolve trace). `F ⊢ F′` means refutation transfer: a refutation of
+  `F′` gives one of `F`; with RAT steps, `F` need not entail `F′`. Emits `fprime.cnf` (the derived formula, original
   variable names) for cubing/solving, and `Main.lean` provides
   `deriv_transfer : (externSnap snapM).Unsat → base.Unsat`; refute
   `externSnap snapM` with the cube-and-conquer machinery (`checkCover` /
@@ -27,22 +28,24 @@ Two modes:
 
 Usage:
   lratcatch-stream-gen (chunk|derive) base.cnf cert.lrat Name chunkLines
-      [--delete-cert] [--pad <v>] [--chain-prev <FullModuleName> <snapDefName>]
+      [--delete-cert] [--chain-prev <FullModuleName> <snapDefName>]
 
-`--pad <v>` (derive mode): check against `base ++ [v ∨ ¬v]` (a padding
-tautology, highest clause id) and emit `base := <file> ++ padCNF v`, plus
-`deriv_transfer'` which peels the pad back off to the unpadded base — the
-chained-batch convention where batch i+1's base is batch i's derived formula
-plus a fresh padding clause.
+`--pad <v>` is refused with an error. Padding a base with a tautology on a
+fresh variable was needed for the variable bound of the LRAT checker of earlier
+Lean versions; the checker of this toolchain has no variable bound. Its padding
+clause would also take a position (clause ids are push positions), so a
+certificate numbered for a padded base (additions numbered from #base+1, the
+padding clause without an id) is imported without `--pad`.
 
 `--chain-prev <Mod> <snap>` (derive mode): `base := externSnap Mod.snap`
 (a Lean *term*, no file string; `Mod` imported). The tool still reads
 `base.cnf` for its streaming pre-check, so the caller must pass the previous
 batch's emitted `fprime.cnf`; the generated `native_decide` re-check is the
-authority, so a term/file mismatch fails at build time, not soundness.
+authority, so a term/file mismatch cannot establish a false refutation: it may
+fail the check at build time, or it may describe another valid deduction.
 
 Emits under `LRATCatcher/Generated/<Name>/`:
-  Base.lean     — `base : CNF Nat` (the DIMACS string + parser), `nv`
+  Base.lean     — `base : CNF Nat` (the DIMACS string + parser)
   Snap<j>.lean  — boundary snapshot `snap<j>` (compact text codec)
   Chunk<j>.lean — one `native_decide` step check
   Main.lean     — pure composition, no `native_decide`
@@ -69,13 +72,6 @@ def writeOut (path content : String) : IO Unit := do
   try IO.FS.writeFile path content
   catch e => die s!"cannot write '{path}': {e}"
 
-/-- Escape a string for embedding as a Lean string literal (newlines may stay
-    literal; only `\` and `"` need escaping, rare in DIMACS/LRAT text). -/
-def escLean (s : String) : String :=
-  if s.any (fun c => c == '"' || c == '\\') then
-    (s.replace "\\" "\\\\").replace "\"" "\\\""
-  else s
-
 /-- Read up to `k` complete lines; `""` only at end of file. -/
 def readBlock (h : IO.FS.Handle) (k : Nat) : IO String := do
   let mut buf : String := ""
@@ -93,25 +89,32 @@ def readBlock (h : IO.FS.Handle) (k : Nat) : IO String := do
 def dropLastComponent (m : String) : String :=
   String.intercalate "." (m.splitOn ".").dropLast
 
+/-- The error for `--pad`: padding is not needed on this toolchain, and a
+    padding clause would shift the position of every added clause. -/
+def padRefused : String :=
+  "--pad is not supported: the LRAT checker of this toolchain has no variable bound, " ++
+  "so a padding tautology is not needed. A padding clause would also take a clause " ++
+  "position and shift every added clause by one, so a certificate numbered for a " ++
+  "padded base (additions numbered from #base+1, the padding clause without an id) " ++
+  "must be imported without --pad."
+
 /-- Parse the optional trailing flags after the five positional arguments:
-    `--delete-cert`, `--pad <v>`, `--chain-prev <FullModuleName> <snapDefName>`
-    (in any order). Returns `(deleteCert, padVar?, chainPrev?)`. -/
+    `--delete-cert`, `--chain-prev <FullModuleName> <snapDefName>` (in any
+    order); `--pad` is refused (`padRefused`). Returns `(deleteCert, chainPrev?)`. -/
 partial def parseFlags :
-    List String → Bool → Option Nat → Option (String × String) →
-    IO (Bool × Option Nat × Option (String × String))
-  | [], d, p, c => pure (d, p, c)
-  | "--delete-cert" :: rest, _, p, c => parseFlags rest true p c
-  | "--pad" :: v :: rest, d, _, c => do
-      let some vn := v.toNat? | die s!"--pad expects a number, got '{v}'"
-      parseFlags rest d (some vn) c
-  | "--chain-prev" :: m :: s :: rest, d, p, _ =>
+    List String → Bool → Option (String × String) →
+    IO (Bool × Option (String × String))
+  | [], d, c => pure (d, c)
+  | "--delete-cert" :: rest, _, c => parseFlags rest true c
+  | "--pad" :: _, _, _ => die padRefused
+  | "--chain-prev" :: m :: s :: rest, d, _ =>
       if m.isEmpty || s.isEmpty || (m.splitOn ".").dropLast.isEmpty then
         die s!"--chain-prev expects <FullModuleName> <snapDefName>, and FullModuleName must be dotted (got '{m}' '{s}')"
-      else parseFlags rest d p (some (m, s))
-  | other, _, _, _ => die s!"unrecognized trailing arguments: {other}"
+      else parseFlags rest d (some (m, s))
+  | other, _, _ => die s!"unrecognized trailing arguments: {other}"
 
 def main (args : List String) : IO UInt32 := do
-  let usage := "usage: lratcatch-stream-gen (chunk|derive) base.cnf cert.lrat Name chunkLines [--delete-cert] [--pad <v>] [--chain-prev <FullModuleName> <snapDefName>]"
+  let usage := "usage: lratcatch-stream-gen (chunk|derive) base.cnf cert.lrat Name chunkLines [--delete-cert] [--chain-prev <FullModuleName> <snapDefName>]"
   let (mode, baseFile, certFile, name, chunkArg, rest) ←
     match args with
     | m :: b :: c :: n :: k :: r => pure (m, b, c, n, k, r)
@@ -121,9 +124,9 @@ def main (args : List String) : IO UInt32 := do
     | "chunk" => pure false
     | "derive" => pure true
     | _ => die usage
-  let (deleteCert, padV, chainPrev) ← parseFlags rest false none none
-  if (padV.isSome || chainPrev.isSome) && !deriveMode then
-    die "--pad and --chain-prev are derive-mode only (they peel/replace the base term of a chained derivation)"
+  let (deleteCert, chainPrev) ← parseFlags rest false none
+  if chainPrev.isSome && !deriveMode then
+    die "--chain-prev is derive-mode only (it replaces the base term of a chained derivation)"
   let some chunkLines := chunkArg.toNat? | die "chunkLines must be a number"
   if chunkLines == 0 then die "chunkLines must be ≥ 1"
   if name.isEmpty || name.front.isDigit
@@ -131,15 +134,13 @@ def main (args : List String) : IO UInt32 := do
     die s!"Name '{name}' must be a Lean identifier component (letters, digits, '_'; not digit-initial)"
 
   let baseStr ← readInput baseFile
-  -- The formula the certificate is checked against. With `--pad v`, append the
-  -- padding tautology `[v ∨ ¬v]` (highest clause id) so the internal pre-check
-  -- and the emitted `base` term agree with a certificate produced against the
-  -- *padded* formula (the chained-batch convention).
-  let fileCNF := parseDimacs baseStr
-  let cnf := match padV with
-    | some v => fileCNF ++ padCNF v
-    | none => fileCNF
-  let nv := cnf.numLiterals + 1
+  -- the DIMACS text is embedded in Base.lean: refuse input where the parser's
+  -- leniency could matter, as the elaboration commands do
+  match checkDimacsText baseFile baseStr with
+  | .error msg => die msg
+  | .ok warnings => for w in warnings do IO.eprintln s!"lratcatch-stream-gen: warning: {w}"
+  -- The formula the certificate is checked against.
+  let cnf := parseDimacs baseStr
   let modPrefix := s!"LRATCatcher.Generated.{name}"
   let dir := s!"LRATCatcher/Generated/{name}"
   try IO.FS.createDirAll dir
@@ -148,42 +149,42 @@ def main (args : List String) : IO UInt32 := do
   -- The base term as it is emitted in Base.lean.  Without `--chain-prev` it is
   -- the DIMACS file embedded as a string + parser; with `--chain-prev M s` it
   -- is `externSnap M.s` (M imported, s its snapshot def, in M's namespace) — no
-  -- file string embedded.  `baseTermUnpadded` is the term before the optional
-  -- padding clause; `deriv_transfer'` peels the pad back off down to it.
+  -- file string embedded.
   let baseImport := match chainPrev with
     | some (m, _) => s!"import {m}\n"
-    | none => ""
-  let baseTermUnpadded := match chainPrev with
-    | some (m, s) => s!"LRATCatcher.externSnap {dropLastComponent m}.{s}"
-    | none => s!"LRATCatcher.parseDimacs \"{escLean baseStr}\""
-  let baseTerm := match padV with
-    | some v => s!"{baseTermUnpadded} ++ LRATCatcher.padCNF {v}"
-    | none => baseTermUnpadded
+    | none => "import LRATCatcher.Reflect\n"
+  -- the file-based base is defined by `lrat_dimacs_def`, which checks that the
+  -- definition is `parseDimacs` of the embedded text (a string-literal handler
+  -- of an imported module cannot change it)
+  let baseDef := match chainPrev with
+    | some (m, s) => s!"def base : CNF Nat := LRATCatcher.externSnap {dropLastComponent m}.{s}\n"
+    | none => s!"lrat_dimacs_def base \"{escLean baseStr}\"\n"
   -- `--chain-prev`: the base term is the previous batch's derived formula, which
   -- lives only as a Lean term.  The tool re-reads it from `base.cnf` for its
   -- streaming pre-check, so the caller MUST pass the previous batch's emitted
   -- `fprime.cnf` (which equals `externSnap` of that snapshot) as `base.cnf`.
   -- The tool cannot verify the term↔file correspondence across processes; the
   -- authority is the generated modules' `native_decide` re-check, so a mismatch
-  -- fails at build time, never soundness.
+  -- cannot establish a false refutation: it may fail the check at build time,
+  -- or it may describe another valid deduction.
   let chainNote := match chainPrev with
     | some _ =>
       s!"-- base term = previous batch's derived formula (externSnap of its snapshot);\n" ++
       s!"-- re-checked by native_decide in the Chunk modules, so a term/file mismatch\n" ++
-      s!"-- fails at build time, not soundness.\n"
+      s!"-- cannot establish a false refutation: it may fail the check at build time,\n" ++
+      s!"-- or it may describe another valid deduction.\n"
     | none => ""
 
   -- ---- Base.lean ----
   writeOut s!"{dir}/Base.lean" <| String.join
     [s!"import LRATCatcher.Stream\n{baseImport}\nopen Std.Sat LRATCatcher\n\nnamespace {modPrefix}\n\n",
      chainNote,
-     s!"def base : CNF Nat := {baseTerm}\n\n",
-     s!"def nv : Nat := base.numLiterals + 1\n\nend {modPrefix}\n"]
+     s!"{baseDef}\nend {modPrefix}\n"]
 
   -- ---- stream the certificate, one chunk at a time ----
   let certH ← try IO.FS.Handle.mk certFile .read
     catch e => die s!"cannot read '{certFile}': {e}"
-  let mut f : DefaultFormula nv := CNF.convertLRAT cnf
+  let mut f : State := .ofCNF cnf
   let mut j : Nat := 0          -- chunks emitted
   let mut refuted := false
   repeat
@@ -204,7 +205,7 @@ def main (args : List String) : IO UInt32 := do
       writeOut s!"{dir}/Chunk{j}.lean" <| String.join
         [s!"import {modPrefix}.Base\nimport {modPrefix}.Snap{j-1}\n\n",
          s!"namespace {modPrefix}\n\nset_option maxHeartbeats 0 in\n",
-         s!"theorem step{j} : LRATCatcher.stepFinish nv snap{j-1}\n",
+         s!"theorem step{j} : LRATCatcher.stepFinish snap{j-1}\n",
          s!"    (LRATCatcher.parseActions \"{escLean text}\") = true := by native_decide\n\n",
          s!"end {modPrefix}\n"]
       refuted := true
@@ -226,7 +227,7 @@ def main (args : List String) : IO UInt32 := do
           s!"theorem step1 : LRATCatcher.stepStart base\n" ++
           s!"    (LRATCatcher.parseActions \"{escLean text}\") snap1 = true := by native_decide\n"
         else
-          s!"theorem step{j} : LRATCatcher.stepMid nv snap{j-1}\n" ++
+          s!"theorem step{j} : LRATCatcher.stepMid snap{j-1}\n" ++
           s!"    (LRATCatcher.parseActions \"{escLean text}\") snap{j} = true := by native_decide\n"
       let imports :=
         if j == 1 then s!"import {modPrefix}.Base\nimport {modPrefix}.Snap1\n"
@@ -270,6 +271,7 @@ def main (args : List String) : IO UInt32 := do
     mainParts := mainParts.push s!"import {modPrefix}.Chunk{i}\n"
   if deriveMode && m ≥ 1 then
     mainParts := mainParts.push s!"import {modPrefix}.Snap{m}\n"
+  mainParts := mainParts.push "import LRATCatcher.Reflect\n"
   mainParts := mainParts.push s!"\nopen Std.Sat LRATCatcher\n\nnamespace {modPrefix}\n\n"
   mainParts := mainParts.push "set_option maxRecDepth 1000000 in\n"
   if deriveMode then
@@ -278,21 +280,13 @@ def main (args : List String) : IO UInt32 := do
        s!"    `externSnap snap{m}` (see `fprime.cnf`) refutes `base`. -/\n",
        s!"theorem deriv_transfer (hx : (LRATCatcher.externSnap snap{m}).Unsat) : base.Unsat :=\n",
        s!"  {inner}\n\n#print axioms deriv_transfer\n\n"]
-    -- With `--pad`, also expose the transfer to the *unpadded* base term, so a
-    -- downstream chain sees the base without the padding tautology clause.
-    if padV.isSome then
-      mainParts := mainParts.push <| String.join
-        [s!"/-- The padding tautology peeled off: refuting `externSnap snap{m}`\n",
-         s!"    refutes the unpadded base. -/\n",
-         s!"theorem deriv_transfer' (hx : (LRATCatcher.externSnap snap{m}).Unsat) :\n",
-         s!"    ({baseTermUnpadded}).Unsat :=\n",
-         s!"  LRATCatcher.unsat_of_append_pad (deriv_transfer hx)\n\n",
-         s!"#print axioms deriv_transfer'\n\n"]
     mainParts := mainParts.push s!"end {modPrefix}\n"
   else
     mainParts := mainParts.push <| String.join
       [s!"theorem base_unsat : base.Unsat :=\n  {inner}\n\n",
-       s!"#print axioms base_unsat\n\nend {modPrefix}\n"]
+       s!"#print axioms base_unsat\n\n",
+       -- checks the statement and the axioms of the final theorem
+       s!"lrat_assert_unsat base_unsat base\n\nend {modPrefix}\n"]
   writeOut s!"{dir}/Main.lean" (String.join mainParts.toList)
 
   -- ---- build.sh : retry wrapper (Lake is incremental; retries rebuild only

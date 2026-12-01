@@ -1,4 +1,4 @@
-import LRATCatcher.StreamOracle
+import LRATCatcher.StreamImport
 
 /-!
   StreamCmdTest — the `lrat_stream` command end-to-end: cadical is launched

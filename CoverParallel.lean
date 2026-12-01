@@ -61,16 +61,6 @@ def openOut (path : String) : IO IO.FS.Handle := do
   try IO.FS.Handle.mk path .write
   catch e => die s!"cannot write '{path}': {e}"
 
-/-- Escape a string for embedding as a Lean string literal. Newlines stay
-    literal (Lean string literals may span lines); only `\` and `"` need
-    escaping, which LRAT/DIMACS text rarely contains. -/
-def escLean (s : String) : String :=
-  -- Fast path: one scan; LRAT/DIMACS text typically has no `\` or `"`, so the
-  -- copies are skipped. Still escapes correctly in the rare case it does.
-  if s.any (fun c => c == '"' || c == '\\') then
-    (s.replace "\\" "\\\\").replace "\"" "\\\""
-  else s
-
 /-- Render one cube as a `Cube` literal term, e.g. `[(3, true), (5, false)]`. -/
 def cubeLit (c : Cube) : String :=
   "[" ++ String.intercalate ", " (c.map (fun (v, b) => s!"({v}, {b})")) ++ "]"
@@ -150,7 +140,8 @@ def main (args : List String) : IO UInt32 := do
   if emitShared then
     let mut baseParts : Array String :=
       #[s!"import LRATCatcher.Cover\n\nopen Std.Sat LRATCatcher\n\nnamespace {modPrefix}\n\n",
-        s!"def base : CNF Nat := LRATCatcher.parseDimacs \"{escLean baseStr}\"\n\n"]
+        -- `lrat_dimacs_def`: checks that `base` is `parseDimacs` of the text
+        s!"lrat_dimacs_def base \"{escLean baseStr}\"\n\n"]
     for j in [1:numChunks+1] do
       let (lo, hi) := chunkRange j
       let cs := (List.range (hi + 1 - lo)).map (fun k => cubeLit cubes[lo - 1 + k]!)
@@ -203,7 +194,9 @@ def main (args : List String) : IO UInt32 := do
     mainParts := mainParts.push <| String.join
       [s!"set_option maxHeartbeats 0 in\nset_option maxRecDepth 1000000 in\n",
        s!"theorem base_unsat : base.Unsat :=\n  LRATCatcher.cover_unsat\n    ({comp})\n    coverThm\n\n",
-       s!"#print axioms base_unsat\n\nend {modPrefix}\n"]
+       s!"#print axioms base_unsat\n\n",
+       -- checks the statement and the axioms of the final theorem
+       s!"lrat_assert_unsat base_unsat base\n\nend {modPrefix}\n"]
     writeOut s!"{dir}/Main.lean" (String.join mainParts.toList)
 
     -- ---- build.sh : retry wrapper (run from the package root). Lake is

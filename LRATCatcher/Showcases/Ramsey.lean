@@ -38,11 +38,12 @@ def numEdgeVars (n : Nat) : Nat := n * (n - 1) / 2
     upper triangle). Injective on that domain (checked in the test file). -/
 def edgeVar (n i j : Nat) : Nat := i * (2 * n - i - 1) / 2 + (j - i - 1)
 
-/-- All s-element subsets of `{0,…,n-1}`, as strictly decreasing lists. -/
+/-- All s-element subsets of `{0,…,n-1}`, as strictly decreasing lists
+    (none when `s > n`). -/
 def subsets : Nat → Nat → List (List Nat)
   | _, 0 => [[]]
   | 0, _ + 1 => []
-  | n + 1, s + 1 => (subsets n s).map (n :: ·) ++ subsets n (s + 1)
+  | n + 1, s + 1 => if n < s then [] else (subsets n s).map (n :: ·) ++ subsets n (s + 1)
 
 /-- Edge variables of the clique on vertex list `vs`. -/
 def cliqueEdgeVars (n : Nat) (vs : List Nat) : List Nat :=
@@ -52,11 +53,11 @@ def cliqueEdgeVars (n : Nat) (vs : List Nat) : List Nat :=
 
 /-- Clause "some edge of this clique is blue (false)". -/
 def redClause (n : Nat) (vs : List Nat) : CNF.Clause Nat :=
-  (cliqueEdgeVars n vs).map fun v => (v, false)
+  CNF.Clause.ofLiterals ((cliqueEdgeVars n vs).map fun v => (v, false))
 
 /-- Clause "some edge of this clique is red (true)". -/
 def blueClause (n : Nat) (vs : List Nat) : CNF.Clause Nat :=
-  (cliqueEdgeVars n vs).map fun v => (v, true)
+  CNF.Clause.ofLiterals ((cliqueEdgeVars n vs).map fun v => (v, true))
 
 /-- CNF encoding of "`K_n` has a 2-coloring with no red `K_s` and no blue
     `K_t`". -/
@@ -97,14 +98,17 @@ theorem subsets_valid (n : Nat) : ∀ (s : Nat) (vs : List Nat),
   | zero =>
     intro s vs hvs
     match s with
-    | 0 => simp [subsets] at hvs; subst hvs; exact ⟨rfl, nofun, .nil⟩
+    | 0 => simp only [subsets, List.mem_cons, List.not_mem_nil, or_false] at hvs; subst hvs; exact ⟨rfl, nofun, .nil⟩
     | _ + 1 => simp [subsets] at hvs
   | succ n ih =>
     intro s vs hvs
     match s with
-    | 0 => simp [subsets] at hvs; subst hvs; exact ⟨rfl, nofun, .nil⟩
+    | 0 => simp only [subsets, List.mem_cons, List.not_mem_nil, or_false] at hvs; subst hvs; exact ⟨rfl, nofun, .nil⟩
     | s + 1 =>
-      simp only [subsets, List.mem_append, List.mem_map] at hvs
+      simp only [subsets] at hvs
+      split at hvs
+      · exact absurd hvs List.not_mem_nil
+      simp only [List.mem_append, List.mem_map] at hvs
       rcases hvs with ⟨tl, htl, rfl⟩ | hvs
       · obtain ⟨hlen, hbound, hnodup⟩ := ih s tl htl
         refine ⟨by simp [hlen], ?_, ?_⟩
@@ -168,13 +172,13 @@ theorem clause_sat_of_mem (n s t : Nat) (f : Nat → Bool)
     obtain ⟨hlen, hbound, hnodup⟩ := subsets_valid n s vs hvs
     obtain ⟨v, hv, hf⟩ :=
       exists_false_edge n vs f (hred vs hlen hbound hnodup)
-    simp only [redClause, CNF.Clause.eval, List.any_map, List.any_eq_true]
+    simp only [redClause, eval_ofLiterals, List.any_map, List.any_eq_true]
     exact ⟨v, hv, by simp [Function.comp, hf]⟩
   · obtain ⟨vs, hvs, rfl⟩ := List.mem_map.mp hcl
     obtain ⟨hlen, hbound, hnodup⟩ := subsets_valid n t vs hvs
     obtain ⟨v, hv, hf⟩ :=
       exists_true_edge n vs f (hblue vs hlen hbound hnodup)
-    simp only [blueClause, CNF.Clause.eval, List.any_map, List.any_eq_true]
+    simp only [blueClause, eval_ofLiterals, List.any_map, List.any_eq_true]
     exact ⟨v, hv, by simp [Function.comp, hf]⟩
 
 /-- **Encoding soundness**: if the encoding is UNSAT, every 2-coloring of
@@ -220,6 +224,11 @@ theorem subsets_complete (n : Nat) : ∀ (s : Nat) (vs : List Nat),
       subst hnil
       exact ⟨[], by simp [subsets], by simp⟩
     | s + 1 =>
+      have hsn : ¬ n < s := by
+        have := hnd.length_le_of_subset (l₂ := List.range (n + 1))
+          (fun v hv => List.mem_range.mpr (hb v hv))
+        rw [hlen, List.length_range] at this
+        omega
       rcases Classical.em (n ∈ vs) with hn | hn
       · -- `n` occurs: recurse on `vs.erase n`, prepend `n`.
         have hb' : ∀ v ∈ vs.erase n, v < n := by
@@ -231,7 +240,7 @@ theorem subsets_complete (n : Nat) : ∀ (s : Nat) (vs : List Nat),
           rw [List.length_erase_of_mem hn, hlen]; omega
         obtain ⟨ws, hws, hiff⟩ := ih s (vs.erase n) (hnd.erase n) hb' hlen'
         refine ⟨n :: ws, ?_, ?_⟩
-        · simp only [subsets, List.mem_append, List.mem_map]
+        · simp only [subsets, hsn, ite_false, List.mem_append, List.mem_map]
           exact Or.inl ⟨ws, hws, rfl⟩
         · intro x
           simp only [List.mem_cons, hiff x, hnd.mem_erase_iff]
@@ -252,7 +261,7 @@ theorem subsets_complete (n : Nat) : ∀ (s : Nat) (vs : List Nat),
           · have := hb v hv; omega
         obtain ⟨ws, hws, hiff⟩ := ih (s + 1) vs hnd hb' hlen
         refine ⟨ws, ?_, hiff⟩
-        simp only [subsets, List.mem_append]
+        simp only [subsets, hsn, ite_false, List.mem_append]
         exact Or.inr hws
 
 /-- Boolean check that `f` has no red `K_s` and no blue `K_t` on `K_n`. -/
@@ -305,10 +314,16 @@ elab "ramsey_lrat " nm:ident ppSpace nTerm:num ppSpace sTerm:num
   if let .error e := Std.Tactic.BVDecide.LRAT.parseLRATProof lratStr.toUTF8 then
     throwError "ramsey_lrat: LRAT parse error in '{lratFile.getString}': {e}"
   let lratLit := Syntax.mkStrLit lratStr
-  elabCommand (← `(command|
-    theorem $nm : ¬ LRATCatcher.Ramsey.hasRamseyFreeColoring $nTerm $sTerm $tTerm :=
-      LRATCatcher.Ramsey.no_ramsey_free_of_unsat $nTerm $sTerm $tTerm
-        (LRATCatcher.checkLratCnf_sound (LRATCatcher.Ramsey.encode $nTerm $sTerm $tTerm)
+  -- `natLitTerm`: no `OfNat` instance in scope can change `n`, `s` or `t`
+  let n := LRATCatcher.natLitTerm nTerm.getNat
+  let s := LRATCatcher.natLitTerm sTerm.getNat
+  let t := LRATCatcher.natLitTerm tTerm.getNat
+  let expected := mkNot (mkApp3 (mkConst ``LRATCatcher.Ramsey.hasRamseyFreeColoring)
+    (mkNatLit nTerm.getNat) (mkNatLit sTerm.getNat) (mkNatLit tTerm.getNat))
+  LRATCatcher.elabTheoremChecked "ramsey_lrat" nm expected (← `(command|
+    theorem $nm : ¬ LRATCatcher.Ramsey.hasRamseyFreeColoring $n $s $t :=
+      LRATCatcher.Ramsey.no_ramsey_free_of_unsat $n $s $t
+        (LRATCatcher.checkLratCnf_sound (LRATCatcher.Ramsey.encode $n $s $t)
           $lratLit (by native_decide))))
 
 end LRATCatcher.Ramsey

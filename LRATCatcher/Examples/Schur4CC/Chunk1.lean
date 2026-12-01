@@ -1,5 +1,5 @@
 import LRATCatcher.Examples.Schur4CC.Base
-import LRATCatcher.StreamOracle
+import LRATCatcher.StreamImport
 
 open Std.Sat LRATCatcher
 

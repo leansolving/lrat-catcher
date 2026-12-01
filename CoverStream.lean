@@ -3,17 +3,22 @@ import LRATCatcher.Cover
 /-!
 # `lratcatch-cover-stream` — emit a *nested* streaming cube-and-conquer proof
 
-Two-level (nested) cube-and-conquer, imported through **streamed, zstd-compressed**
-certificates. The top level splits `base` into top cubes; some of those cubes were
-too hard and got *re-cubed* into subcubes (a second level). Each leaf certificate
-is checked while it streams from a FIFO (never stored uncompressed), via the
-`lrat_stream_cnf` command from `LRATCatcher.StreamOracle`; the final module composes
-everything with the proved `cover_unsat` (no `native_decide` — pure proof term).
+Two-level (nested) cube-and-conquer, imported through **streamed** certificates.
+The top level splits `base` into top cubes; some of those cubes were too hard and got
+*re-cubed* into subcubes (a second level). Each leaf certificate is checked while it
+streams from the path named in its `lrat_stream_cnf` command (from
+`LRATCatcher.StreamImport`), a regular file or a FIFO: `driver.sh` feeds each FIFO
+from a zstd archive, so the certificate is not stored uncompressed; `worker-live.sh`
+has the solver write each certificate to a file in a job-private scratch directory,
+feeds that file into the FIFO and then deletes it; the S(4) example
+(`examples/schur4cc/`) streams plain files. The final module composes everything
+with the proved `cover_unsat`; its only native evaluation is the cube-list identity
+`cubes_eq`.
 
 Compared to `lratcatch-cover-parallel`:
 
-* leaf refutations stream from a compressed archive instead of being embedded as
-  string literals — oleans stay small, certificates stay compressed on disk;
+* leaf refutations are streamed instead of being embedded as string literals —
+  oleans stay small; with `driver.sh` the certificates stay compressed on disk;
 * a leaf may itself be a whole sub-cover: for each re-cubed top cube `i` a
   `Parent<i>` module refutes each subcube's leaf (streamed) and its own sub-cover
   cert (embedded, small), then composes them into `(leafCNF cube<i> base).Unsat`.
@@ -50,7 +55,38 @@ chunk's leaves one at a time, feeding each certificate into its FIFO and deletin
 immediately — at most two certificates on scratch at any moment. Do NOT replace this
 with solve-everything-then-check glue: that multiplies per-task scratch by the chunk
 size, and a job farm at full node packing can exhaust node-local scratch cluster-wide
-even when every individual task fits.
+even when every individual task fits. The worker follows the generator options: with
+`--units-last` it writes the leaf CNF with the base clauses first, and with
+`--compact KC` it has the solver write ASCII LRAT and feeds each certificate through
+`lratcatch-compact-renumber` (the same `KC`, block size `LRATCATCHER_STREAM_BLOCK` or
+4096, which it exports to the checker). Acceptance is decided by the checker's own
+status, not by a feed's exit code: the check stops reading at the empty clause, so a
+feed with a tail after it can end by `SIGPIPE` or a write error although the checker
+accepted. Its exit codes separate deterministic failures (2: a certificate was
+rejected, the module did not elaborate, or the checker ended with exit code 128 + n
+for a signal n other than the six below, such as SIGSEGV or SIGABRT, which usually
+means a crash that recurs on the same input; 3: a satisfiable leaf) from transient
+ones that a job farm should requeue (99: solver or feed timeout, a feed killed by
+another signal or failed with an I/O error, low scratch, a checker ended with exit
+code 128 + n for SIGHUP, SIGINT, SIGKILL, SIGALRM, SIGTERM or SIGXCPU, the signals
+that the OOM killer, a scheduler or an operator send). The rule is on the exit
+code, not on the origin of the signal: a SIGSEGV or SIGABRT sent from outside is
+classified as deterministic. A satisfiable leaf means that the formula is
+satisfiable under that cube, so the intended result (every leaf unsatisfiable)
+fails; the cover itself may still be complete. Leaf CNFs, certificates and logs are written to a
+job-private directory under the scratch directory, which the exit trap removes on
+every exit path except a SIGKILL of the worker itself, which no trap can catch.
+
+Both scripts check a streaming module with `lake build`, so Lake records its trace
+(the hash of the module's inputs) only after every certificate of the module was
+accepted, and `build.sh` composes only modules whose trace matches; it stops if a
+streaming module is not built rather than rebuild it without streams. Trade-off:
+the certificates are not inputs of that trace, so a built module is not checked again
+when its certificates change (its statement does not depend on them), and a worker
+for a module Lake already accepts exits at once. Concurrent workers share one
+package directory: the imports of the chunk modules must be built before they start
+(`lake build <root>.Chunk1:deps`), since several Lake processes building the same
+shared module race on its files; the worker refuses to start otherwise.
 
 Usage:
   lratcatch-cover-stream base.cnf cubes.icnf cover.lrat recubed.txt \
@@ -69,14 +105,23 @@ the concatenated DIMACS with the base clauses FIRST, so LRAT clause ids line up.
 `K` (default 16): direct leaves per chunk module.
 `--base-term T [--import M …]`: state `base` as the Lean term `T` (an encoder applied
 to its parameters, imported from the modules `M`) instead of the parsed DIMACS text;
-`base.cnf` must then be the printout of `T` (`lratcatch-gen`), which the leaf checks
-enforce (a mismatch fails, never proves).
+`base.cnf` must then be the printout of `T` (`lratcatch-gen`). The leaf checks run
+against `T`, so a mismatch cannot establish a false refutation: it may fail the check,
+or it may describe another valid deduction.
 `--root R`: module-name root of the emitted set (default `LRATCatcher.Generated`).
 
 The final statement is `base.Unsat`, with `base` either
-`LRATCatcher.parseDimacs «base contents»` or the `--base-term`; the trust base is
-kernel + compiler with one `native_decide` axiom per streaming/native module (visible
-in `#print axioms base_unsat`).
+`LRATCatcher.parseDimacs «base contents»` or the `--base-term`. The trust base is the
+one listed in the module docstring of `LRATCatcher.StreamImport` (kernel, compiler and
+runtime, the `implemented_by` wiring), with one `native_decide` axiom per native
+evaluation. For a streamed leaf it is proved that if the `IO` term of its check has
+the value `.ok (.ok ())` on some world, some feed passes the verified pure check
+(`streamCheck_checkStreamCnf`, `streamCheck_checkStreamCnfC`); not proved (trusted, as
+listed there): that the compiled code computes the value of the `IO` term, and the
+three-arm match of the implementation. The axioms are all visible in `#print axioms base_unsat`: a chunk module has one per streamed leaf (up to K), a
+parent module with m subcubes has m + 1 (its streamed subleaves and its embedded
+sub-cover check), `Cover.lean` has one (the cover certificate), `Main.lean` has one
+(`cubes_eq`), and `Base.lean` has none.
 -/
 
 open Std.Sat LRATCatcher
@@ -98,11 +143,10 @@ def openOut (path : String) : IO IO.FS.Handle := do
   try IO.FS.Handle.mk path .write
   catch e => die s!"cannot write '{path}': {e}"
 
-/-- Escape a string for embedding as a Lean string literal (only `\` and `"`). -/
-def escLean (s : String) : String :=
-  if s.any (fun c => c == '"' || c == '\\') then
-    (s.replace "\\" "\\\\").replace "\"" "\\\""
-  else s
+/-- Quote a string for POSIX shell text: single quotes, an embedded `'` as
+    `'\''`. Used for every path written into the generated scripts. -/
+def shq (s : String) : String :=
+  "'" ++ s.replace "'" "'\\''" ++ "'"
 
 /-- Render one cube as a `Cube` literal term, e.g. `[(3, true), (5, false)]`. -/
 def cubeLit (c : Cube) : String :=
@@ -123,12 +167,11 @@ def forallMemProof (elems : List String) : String :=
     `segGroup²` = 65,536 segments). -/
 def segGroupDefault : Nat := 256
 
-/-- Split a list into consecutive blocks of `g`. -/
+/-- Split a list into consecutive blocks of `g` (one block, possibly empty,
+    when the list has at most `g` elements). -/
 partial def blocksOf {α} (g : Nat) (l : List α) : List (List α) :=
-  if l.length ≤ g then [l]
-  else
-    let (h, t) := l.splitAt g
-    h :: blocksOf g t
+  let (h, t) := l.splitAt g
+  if t.isEmpty then [h] else h :: blocksOf g t
 
 /-- Left-nested `List.forall_mem_append.mpr ⟨⟨…⟩, pₙ⟩` chain matching the
     LEFT-associated `s₁ ++ s₂ ++ …` segment expression (`++` is `infixl`, so
@@ -175,12 +218,15 @@ def parseRecubed (s : String) : IO (List Nat) := do
 def readSubCubes (subicnfDir : String) (i : Nat) : IO (Array Cube) := do
   let p := s!"{subicnfDir}/leaf{i}_d8.icnf"
   let s ← readInput p
+  match checkICnfText p s with
+  | .error msg => die msg
+  | .ok warnings => for w in warnings do IO.eprintln s!"lratcatch-cover-stream: warning: {w}"
   let cs := (parseICnf s).toArray
   if cs.size == 0 then die s!"no subcubes found in '{p}'"
   return cs
 
 def main (args : List String) : IO UInt32 := do
-  let usage := "usage: lratcatch-cover-stream base.cnf cubes.icnf cover.lrat recubed.txt subicnfdir negsubdir streamdir Name [K] [--part shared|LO:HI] [--rel] [--units-last] [--compact KC] [--base-term T] [--import M]... [--root R]\n  global module numbering: chunk modules 1..numChunks, then parent modules numChunks+1..\n  --rel: the top cover cert refutes base ++ negcubes (relative cover); composes via cover_unsat_rel\n  --units-last: leaf certs were solved from base-first DIMACS (cube units LAST); chunk statements stream (base ++ toCNF c) and transfer via unsat_append_comm\n  --compact KC: leaf checks compact their clause database every KC feed blocks (lrat_stream_cnf_compact); the archived certificates MUST be pre-renumbered with lratcatch-compact-renumber (same KC and block size)\n  --base-term T: Base.lean states `base := T` (a Lean CNF term, e.g. an encoder application) instead of parseDimacs of base.cnf, which must be its printout; --import M adds the imports T needs\n  --root R: module-name root of the emitted set (default LRATCatcher.Generated; directory R with dots as slashes)"
+  let usage := "usage: lratcatch-cover-stream base.cnf cubes.icnf cover.lrat recubed.txt subicnfdir negsubdir streamdir Name [K] [--part shared|LO:HI] [--rel] [--units-last] [--compact KC] [--base-term T] [--import M]... [--root R]\n  global module numbering: chunk modules 1..numChunks, then parent modules numChunks+1..\n  --rel: the top cover cert refutes base ++ negcubes (relative cover); composes via cover_unsat_rel\n  --units-last: leaf certs were solved from base-first DIMACS (cube units LAST); chunk statements stream (base ++ toCNF c) and transfer via unsat_append_comm\n  --compact KC: leaf checks compact their clause database every KC feed blocks (lrat_stream_cnf_compact); the archived certificates MUST be pre-renumbered with lratcatch-compact-renumber (same KC and block size); worker-live.sh renumbers while it feeds\n  --base-term T: Base.lean states `base := T` (a Lean CNF term, e.g. an encoder application) instead of parseDimacs of base.cnf, which must be its printout; --import M adds the imports T needs\n  --root R: module-name root of the emitted set (default LRATCatcher.Generated; directory R with dots as slashes)"
   let relMode := args.contains "--rel"
   let args := args.filter (· != "--rel")
   let unitsLast := args.contains "--units-last"
@@ -205,10 +251,10 @@ def main (args : List String) : IO UInt32 := do
   -- `--base-term T`: state `base` as the Lean term `T` (e.g. an encoder
   -- applied to its parameters) instead of `parseDimacs «base.cnf»`. The DIMACS
   -- file must then be the printout of that term (`lratcatch-gen` prints
-  -- `CNF.dimacs`, the inverse of `parseDimacs`); a mismatch cannot yield a
-  -- false theorem — every leaf certificate is checked against the stated term —
-  -- it makes the leaf checks fail. `--import M` (repeatable) adds the imports
-  -- Base.lean needs for `T`.
+  -- `CNF.dimacs`, the inverse of `parseDimacs`); every leaf certificate is
+  -- checked against the stated term, so a mismatch cannot establish a false
+  -- refutation: it may fail the check, or it may describe another valid
+  -- deduction. `--import M` (repeatable) adds the imports Base.lean needs for `T`.
   let (args, baseTerm) ←
     match args.span (· != "--base-term") with
     | (pre, "--base-term" :: t :: post) =>
@@ -251,6 +297,14 @@ def main (args : List String) : IO UInt32 := do
 
   let baseStr ← readInput baseFile
   let icnfStr ← readInput icnfFile
+  -- both texts are embedded in Base.lean: refuse input where the parsers'
+  -- leniency could matter, as the elaboration commands do
+  match checkDimacsText baseFile baseStr with
+  | .error msg => die msg
+  | .ok warnings => for w in warnings do IO.eprintln s!"lratcatch-cover-stream: warning: {w}"
+  match checkICnfText icnfFile icnfStr with
+  | .error msg => die msg
+  | .ok warnings => for w in warnings do IO.eprintln s!"lratcatch-cover-stream: warning: {w}"
   let cubes := (parseICnf icnfStr).toArray
   let n := cubes.size
   if n == 0 then die "no cubes found in iCNF file"
@@ -343,7 +397,9 @@ def main (args : List String) : IO UInt32 := do
     h.putStr s!"\nopen Std.Sat LRATCatcher\n\nnamespace {modPrefix}\n\n"
     match baseTerm with
     | some t => h.putStr s!"def base : CNF Nat := {t}\n\n"
-    | none => h.putStr s!"def base : CNF Nat := LRATCatcher.parseDimacs \"{escLean baseStr}\"\n\n"
+    -- `lrat_dimacs_def`: checks that `base` is `parseDimacs` of the embedded
+    -- text (a string-literal handler of an `--import` module cannot change it)
+    | none => h.putStr s!"lrat_dimacs_def base \"{escLean baseStr}\"\n\n"
     h.putStr s!"def cubes : List Cube := LRATCatcher.parseICnf \"{escLean icnfStr}\"\n\n"
     h.putStr s!"end {modPrefix}\n"
     h.flush
@@ -353,7 +409,7 @@ def main (args : List String) : IO UInt32 := do
     if part.emits j then
       let arr := chunks[j-1]!
       let h ← openOut s!"{dir}/Chunk{j}.lean"
-      h.putStr s!"import {modPrefix}.Base\nimport LRATCatcher.StreamOracle\n\n"
+      h.putStr s!"import {modPrefix}.Base\nimport LRATCatcher.StreamImport\n\n"
       h.putStr s!"open Std.Sat LRATCatcher\n\nnamespace {modPrefix}\n\n"
       -- this chunk's cube defs (kept out of Base — see the Base.lean comment)
       for i in arr.toList do
@@ -386,7 +442,7 @@ def main (args : List String) : IO UInt32 := do
       let m := subCubes.size
       let negsub ← readInput s!"{negsubDir}/leaf{i}_negsub.lrat"
       let h ← openOut s!"{dir}/Parent{i}.lean"
-      h.putStr s!"import {modPrefix}.Base\nimport LRATCatcher.StreamOracle\n\n"
+      h.putStr s!"import {modPrefix}.Base\nimport LRATCatcher.StreamImport\n\n"
       h.putStr s!"open Std.Sat LRATCatcher\n\nnamespace {modPrefix}\n\n"
       -- this parent's top cube (kept out of Base — see the Base.lean comment)
       h.putStr s!"def cube{i} : Cube := {cubeLit cubes[i-1]!}\n"
@@ -460,7 +516,9 @@ def main (args : List String) : IO UInt32 := do
     hm.putStr s!"set_option maxHeartbeats 0 in\nset_option maxRecDepth 1000000 in\n"
     let coverLemma := if relMode then "cover_unsat_rel" else "cover_unsat"
     hm.putStr s!"theorem base_unsat : base.Unsat :=\n  LRATCatcher.{coverLemma}\n    (fun c hc => ({comp}) c (cubes_eq ▸ hc))\n    coverThm\n\n"
-    hm.putStr s!"#print axioms base_unsat\n\nend {modPrefix}\n"
+    hm.putStr s!"#print axioms base_unsat\n\n"
+    -- checks the statement and the axioms of the final theorem
+    hm.putStr s!"lrat_assert_unsat base_unsat base\n\nend {modPrefix}\n"
     hm.flush
 
     -- ============================ streams.tsv ============================
@@ -479,14 +537,25 @@ def main (args : List String) : IO UInt32 := do
     let buildLines : List String :=
       ["#!/bin/bash",
        s!"# Build {modPrefix}.Main, retrying transient per-module build failures.",
-       "# Run from the package root, AFTER driver.sh has built the streaming modules",
-       "# (this final pass composes them + the cover; no streams needed here).",
+       "# Run from the package root, AFTER driver.sh or worker-live.sh has built",
+       "# every streaming module (this final pass composes them + the cover; no",
+       "# streams needed here).",
        "set -u",
        "# wide generated compositions can overflow the OS thread stack during",
        "# elaboration (exit 134); an unlimited stack is the first remedy",
        "ulimit -s unlimited 2>/dev/null || true",
        s!"TARGET=\"{modPrefix}.Main\"",
+       s!"MANIFEST={shq s!"{dir}/streams.tsv"}",
+       s!"MODPREFIX=\"{modPrefix}\"",
        "ATTEMPTS=\"${1:-}\"; [ -z \"$ATTEMPTS\" ] && ATTEMPTS=3",
+       "if [ ! -f \"$MANIFEST\" ]; then echo \"build.sh: missing $MANIFEST\" 1>&2; exit 1; fi",
+       "# a streaming module Lake does not accept as built would be rebuilt here",
+       "# without its streams (it fails, or blocks on a leftover FIFO): stop instead",
+       "STREAMED=()",
+       "while IFS= read -r m; do STREAMED+=(\"$MODPREFIX.$m:olean\"); done < <(cut -f1 \"$MANIFEST\" | awk '!seen[$0]++')",
+       "if ! lake build --no-build \"${STREAMED[@]}\"; then",
+       "  echo \"build.sh: the streaming modules listed above are not built; run driver.sh or worker-live.sh for them\" 1>&2; exit 1",
+       "fi",
        "i=1",
        "while [ \"$i\" -le \"$ATTEMPTS\" ]; do",
        "  if lake build \"$TARGET:olean\"; then echo \"build.sh: $TARGET OK (attempt $i)\"; exit 0; fi",
@@ -502,7 +571,7 @@ def main (args : List String) : IO UInt32 := do
     let driverLines : List String :=
       ["#!/bin/bash",
        s!"# Stream {modPrefix} certificates from a zstd archive and build.",
-       "# Usage: bash " ++ dir ++ "/driver.sh ARCHIVE_DIR [WAVE_SIZE]   (run from package root)",
+       "# Usage: bash " ++ shq s!"{dir}/driver.sh" ++ " ARCHIVE_DIR [WAVE_SIZE]   (run from package root)",
        "#   ARCHIVE_DIR holds leaf<i>.lrat.zst and leaf<i>_<k>.lrat.zst",
        "#   WAVE_SIZE modules are fed + built together (default 4; keep small locally).",
        "set -u",
@@ -510,7 +579,7 @@ def main (args : List String) : IO UInt32 := do
        "ARCHIVE_DIR=\"${1:-}\"",
        "WAVE_SIZE=\"${2:-4}\"",
        "if [ -z \"$ARCHIVE_DIR\" ]; then echo \"usage: driver.sh ARCHIVE_DIR [WAVE_SIZE]\" 1>&2; exit 1; fi",
-       s!"MANIFEST=\"{dir}/streams.tsv\"",
+       s!"MANIFEST={shq s!"{dir}/streams.tsv"}",
        s!"MODPREFIX=\"{modPrefix}\"",
        "if [ ! -f \"$MANIFEST\" ]; then echo \"driver.sh: missing $MANIFEST\" 1>&2; exit 1; fi",
        "# Base has no streams; build it first so streaming modules never rebuild it mid-stream.",
@@ -550,7 +619,7 @@ def main (args : List String) : IO UInt32 := do
        "  i=$((i+WAVE_SIZE))",
        "done",
        "# final composition (Cover + Main); streaming oleans are cached, no streams needed",
-       s!"bash {dir}/build.sh"]
+       s!"bash {shq s!"{dir}/build.sh"}"]
     writeOut s!"{dir}/driver.sh" (String.intercalate "\n" driverLines ++ "\n")
 
     -- ============================ worker-live.sh ============================
@@ -561,25 +630,99 @@ def main (args : List String) : IO UInt32 := do
     -- (solve everything, then check) multiplies per-task scratch by the chunk
     -- size, and a farm at full node packing can exhaust node-local scratch
     -- cluster-wide even though every single task fits comfortably.
+    -- The generator options fix the leaf CNF order (--units-last) and the feed
+    -- (--compact: ASCII certificate, renumbered while it is fed).
+    let solverFlagsLine := match compactK with
+      | some _ => "SOLVER_FLAGS=\"--lrat --no-binary\"   # ASCII LRAT: the renumbering tool reads ASCII only"
+      | none => "SOLVER_FLAGS=\"--lrat\"               # binary LRAT is fine (feed auto-detects)"
+    let compactSetup : List String := match compactK with
+      | some kc =>
+        ["",
+         s!"# --compact {kc}: the modules compact their clause database every {kc} feed blocks;",
+         "# each certificate is renumbered to the compacted positions while it is fed,",
+         "# with the same K and block size. The checker reads LRATCATCHER_STREAM_BLOCK",
+         "# (default 4096); the normalized value is exported so both sides use it.",
+         s!"COMPACT_K={kc}",
+         "RENUMBER=\"$TOOLROOT/.lake/build/bin/lratcatch-compact-renumber\"",
+         "BLOCK=\"${LRATCATCHER_STREAM_BLOCK:-4096}\"",
+         "case \"$BLOCK\" in ''|*[!0-9]*) BLOCK=4096 ;; esac",
+         "[ \"$BLOCK\" -gt 0 ] || BLOCK=4096",
+         "export LRATCATCHER_STREAM_BLOCK=\"$BLOCK\"",
+         "[ -x \"$RENUMBER\" ] || { echo \"missing $RENUMBER (lake build lratcatch-compact-renumber)\" 1>&2; exit 1; }"]
+      | none => []
+    let leafCnfLines : List String :=
+      let common :=
+        ["  LITS=$(awk -v n=\"$i\" '/^a /{c++; if (c==n) {sub(/^a /,\"\"); sub(/ 0$/,\"\"); print; exit}}' \"$CUBES\")",
+         "  NL=$(echo \"$LITS\" | wc -w)",
+         "  read -r NV NC < <(awk '/^p cnf/{print $3, $4; exit}' \"$BASE\")"]
+      if unitsLast then
+        ["  # leaf CNF (--units-last): base clauses FIRST, then the cube units, as in",
+         "  # the chunk statements (base ++ toCNF c; LRAT ids are positional)"] ++ common ++
+        ["  { echo \"p cnf $NV $((NC+NL))\"; grep -v '^p cnf' \"$BASE\"; for l in $LITS; do echo \"$l 0\"; done; } > \"$WORK/leaf$i.cnf\""]
+      else
+        ["  # leaf CNF: cube units FIRST, then base clauses (leafCNF c base =",
+         "  # c.toCNF ++ base; LRAT ids are positional)"] ++ common ++
+        ["  { echo \"p cnf $NV $((NC+NL))\"; for l in $LITS; do echo \"$l 0\"; done; grep -v '^p cnf' \"$BASE\"; } > \"$WORK/leaf$i.cnf\""]
+    let feedWait : List String :=
+      ["  FEEDPID=$!; STOPPED=0",
+       "  # a checker that dies before opening the FIFO leaves the feed blocked in",
+       "  # open: end the feed as soon as the checker is gone (its status decides)",
+       "  while kill -0 $FEEDPID 2>/dev/null; do kill -0 $LEANPID 2>/dev/null || { kill $FEEDPID 2>/dev/null; STOPPED=1; break; }; sleep 1; done",
+       "  wait $FEEDPID; frc=$?; FEEDPID=",
+       "  # the feed's exit code does not decide acceptance: the check stops reading",
+       "  # at the empty clause, so a feed with a tail after it ends by SIGPIPE (141)",
+       "  # or a write error (broken pipe) although the checker accepted; and a",
+       "  # rejected certificate ends the checker, which closes the FIFO the same way",
+       "  if [ $frc -ne 0 ] && [ $STOPPED -eq 0 ]; then",
+       "    if [ $frc -eq 141 ] || grep -q -i 'broken pipe' \"$WORK/feed$i.err\"; then",
+       "      echo \"leaf $i: feed exit $frc: the checker closed the FIFO (accepted, or rejected and exited); the checker's status decides\" 1>&2",
+       "      # give a checker that rejected the time to exit before the next solve",
+       "      for t in 1 2 3 4 5; do kill -0 $LEANPID 2>/dev/null || break; sleep 1; done",
+       "    else",
+       "      # timeout (124), another signal (e.g. 137 = SIGKILL), or an I/O error",
+       "      echo \"leaf $i: feed exit $frc (timeout, signal or I/O error), requeue\" 1>&2; cat \"$WORK/feed$i.err\" 1>&2",
+       "      fail=99; break",
+       "    fi",
+       "  fi"]
+    let feedLines : List String := match compactK with
+      | some _ =>
+        ["  case \"$(head -c 1 \"$WORK/cert$i.lrat\")\" in [0-9]) ;; *) echo \"cert$i is not ASCII LRAT (keep --no-binary in SOLVER_FLAGS)\" 1>&2; fail=1; break ;; esac",
+         "  # renumbered on the way into the FIFO (the renumbering tool reads the file)",
+         "  timeout \"$TIMEOUT_FEED\" sh -c 'exec \"$1\" \"$2\" \"$3\" - \"$4\" --block \"$5\" > \"$6\"' sh \"$RENUMBER\" \"$WORK/leaf$i.cnf\" \"$WORK/cert$i.lrat\" \"$COMPACT_K\" \"$BLOCK\" \"$f\" 2> \"$WORK/feed$i.err\" &"] ++ feedWait
+      | none =>
+        ["  timeout \"$TIMEOUT_FEED\" sh -c 'exec cat \"$1\" > \"$2\"' sh \"$WORK/cert$i.lrat\" \"$f\" 2> \"$WORK/feed$i.err\" &"] ++ feedWait
     let workerLines : List String :=
       ["#!/bin/bash",
        s!"# Pipelined live-solve worker TEMPLATE for {modPrefix} chunk modules.",
        "# Usage: worker-live.sh <chunk-number>   (run from the package root;",
-       "# build the Base module first: lake build " ++ modPrefix ++ ".Base",
-       "# — one build up front also avoids concurrent workers racing to build",
-       "# shared dependencies).",
-       "# EDIT the CONFIG block before use. Exit codes: 0 ok, 2 check failed,",
-       "# 3 a leaf was SAT (falsifies the cover — investigate!), 99 requeue",
-       "# (infrastructure: low disk, solver crash, timeout; SGE requeues on",
-       "# 'qsub -r y' when the script exits 99).",
+       "# build the imports of the chunk modules first, once, before any worker:",
+       "# lake build " ++ modPrefix ++ ".Chunk1:deps",
+       "# — concurrent workers building the same shared module race on its files).",
+       "# EDIT the CONFIG block before use. Acceptance is decided by the checker's",
+       "# own status (the lake build of the chunk), not by the exit code of a feed.",
+       "# Exit codes: 0 ok (also when Lake already accepts the chunk), 1 usage or",
+       "# configuration error (do not requeue), 2 check failed: a certificate was",
+       "# rejected, the module did not elaborate, or the checker ended with exit",
+       "# code 128 + n for a signal n other than the six listed under 99, e.g.",
+       "# SEGV or ABRT (deterministic, do not requeue; by code, also when such a",
+       "# signal was sent from outside), 3 a leaf was SAT (the formula is",
+       "# satisfiable under that cube, so not every leaf is unsatisfiable; the",
+       "# cover may still be complete — investigate!), 99",
+       "# requeue (infrastructure: low disk, solver crash or timeout, feed timeout,",
+       "# a feed killed by a signal other than SIGPIPE or failed with an I/O error,",
+       "# checker exit code 128 + n for HUP, INT, KILL, ALRM, TERM or XCPU,",
+       "# worker killed by INT/TERM/HUP; SGE requeues on 'qsub -r y' when the",
+       "# script exits 99). Leaf CNFs, certificates and logs live in a job-private",
+       "# directory under SCRATCH, removed on exit (not after a SIGKILL of the",
+       "# worker itself, which no trap can catch).",
        "set -u",
        "ulimit -s unlimited 2>/dev/null || true",
        "",
        "# ---- CONFIG (edit) ----",
-       s!"BASE=\"{escLean baseFile}\"          # base DIMACS (as passed to the generator)",
-       s!"CUBES=\"{escLean icnfFile}\"         # iCNF cube file ('a ... 0' lines)",
+       s!"BASE={shq baseFile}          # base DIMACS (as passed to the generator)",
+       s!"CUBES={shq icnfFile}         # iCNF cube file ('a ... 0' lines)",
        "SOLVER=\"cadical\"",
-       "SOLVER_FLAGS=\"--lrat --no-factor\"   # binary LRAT is fine (feed auto-detects)",
+       solverFlagsLine,
        "TIMEOUT_SOLVE=43200",
        "TIMEOUT_FEED=7200",
        "MIN_FREE_G=8                        # requeue if scratch has less than this",
@@ -590,9 +733,16 @@ def main (args : List String) : IO UInt32 := do
        "",
        "J=\"${1:?usage: worker-live.sh <chunk-number>}\"",
        s!"MOD=\"{modPrefix}.Chunk$J\"",
-       s!"SRC=\"{dir}/Chunk$J.lean\"",
-       s!"MANIFEST=\"{dir}/streams.tsv\"",
-       "export LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-2}",
+       s!"MANIFEST={shq s!"{dir}/streams.tsv"}",
+       "export LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-2}"] ++ compactSetup ++
+      ["",
+       "# a chunk Lake already accepts is done: lake build would not open its",
+       "# FIFOs, and the feeds would block until TIMEOUT_FEED",
+       "if lake build --no-build \"$MOD:olean\" > /dev/null 2>&1; then echo \"Chunk$J is already built\"; exit 0; fi",
+       "# the imports must be built before the workers start (see Usage)",
+       "if ! lake build --no-build \"$MOD:deps\" > /dev/null 2>&1; then",
+       "  echo \"imports of $MOD are not built; run once before the workers: lake build $MOD:deps\" 1>&2; exit 1",
+       "fi",
        "",
        "# scratch guard: a full scratch disk fails every solve with confusing rc",
        "FREE_G=$(df -P \"$SCRATCH\" | awk 'NR==2{print int($4/1048576)}')",
@@ -602,53 +752,76 @@ def main (args : List String) : IO UInt32 := do
        "FIFOS=()",
        "while IFS= read -r f; do FIFOS+=(\"$f\"); done < <(awk -F'\\t' -v M=\"Chunk$J\" '$1==M{print $2}' \"$MANIFEST\")",
        "[ \"${#FIFOS[@]}\" -gt 0 ] || { echo \"no streams for Chunk$J in $MANIFEST\" 1>&2; exit 99; }",
+       "",
+       "# job-private scratch directory for leaf CNFs, certificates and logs; the",
+       "# exit trap removes it on every exit path (also on INT, TERM, HUP), except",
+       "# a SIGKILL of the worker, which no trap can catch",
+       "WORK=$(mktemp -d \"${SCRATCH:?}/lratcatch-worker-$J.XXXXXX\") || { echo \"cannot create a directory in $SCRATCH, requeue\" 1>&2; exit 99; }",
+       "LEANPID=; SOLVEPID=; FEEDPID=",
+       "# stop a process with its children (lake, lean; timeout, solver): killing",
+       "# the parent alone leaves lean running, blocked on a FIFO",
+       "killtree () { local c; for c in $(pgrep -P \"$1\"); do killtree \"$c\"; done; kill \"$1\" 2>/dev/null; }",
+       "cleanup () {",
+       "  [ -n \"$FEEDPID\" ] && killtree \"$FEEDPID\"",
+       "  [ -n \"$SOLVEPID\" ] && killtree \"$SOLVEPID\"",
+       "  [ -n \"$LEANPID\" ] && killtree \"$LEANPID\"",
+       "  for f in \"${FIFOS[@]}\"; do rm -f \"$f\"; done",
+       "  case \"$WORK\" in */lratcatch-worker-*) rm -rf \"${WORK:?}\" ;; esac",
+       "}",
+       "trap cleanup EXIT",
+       "trap 'echo \"worker: signal received, requeue\" 1>&2; exit 99' INT TERM HUP",
        "for f in \"${FIFOS[@]}\"; do mkdir -p \"$(dirname \"$f\")\"; rm -f \"$f\"; mkfifo \"$f\"; done",
-       "cleanup () { for f in \"${FIFOS[@]}\"; do rm -f \"$f\"; done; }",
+       "# verdict on a checker that exited non-zero, by exit code alone. Code",
+       "# 128 + n for n = HUP, INT, KILL, ALRM, TERM, XCPU (numbered alike on Linux",
+       "# and macOS; Lake reports 'Lean exited with code 128+n', the subshell",
+       "# records 128+n when lake itself was ended; these are the signals that the",
+       "# OOM killer, a scheduler or an operator send), or no recorded status:",
+       "# transient (99). Every other code: deterministic (2), e.g. 128 + n for",
+       "# SEGV, ABRT (also raised by Lean's stack-overflow handler), BUS, ILL, FPE,",
+       "# usually a crash that recurs on the same input, 1 for a rejected",
+       "# certificate ('lrat-catcher: stream check failed (PATH): REASON' on",
+       "# stderr) or a module that did not elaborate. The origin of a signal is",
+       "# not known: a SEGV or ABRT sent from outside is classified as deterministic",
+       "checker_failed () { [ -s \"$WORK/lean.rc\" ] || return 99; case $(cat \"$WORK/lean.rc\") in 129|130|137|142|143|152) return 99 ;; esac; if grep -q -E 'Lean exited with code (129|130|137|142|143|152)([^0-9]|$)' \"$WORK/lean.out\"; then return 99; fi; return 2; }",
        "",
        "# start the checker FIRST — it blocks reading the first FIFO.",
-       "# lake lean, not raw lean -R: only lake loads the library's precompiled",
-       "# dynlibs; a raw lean invocation runs project code in the IR interpreter.",
-       "( lake lean \"$SRC\" -- -o \"$SCRATCH/Chunk$J.olean\" > \"$SCRATCH/lean$J.out\" 2>&1; echo $? > \"$SCRATCH/lean$J.rc\" ) &",
+       "# lake build, as in driver.sh: Lake writes the module's trace next to its",
+       "# olean only after a successful check, and a later lake build (build.sh)",
+       "# accepts the module by that trace instead of rebuilding it without streams.",
+       "( lake build \"$MOD:olean\" > \"$WORK/lean.out\" 2>&1; echo $? > \"$WORK/lean.rc\" ) &",
        "LEANPID=$!",
        "",
        "# leaf indices of this chunk: FIFO basenames are leaf<i>",
        "fail=0",
        "for f in \"${FIFOS[@]}\"; do",
        "  i=$(basename \"$f\" | sed 's/[^0-9]*//')",
-       "  # leaf CNF: cube units FIRST, then base clauses (leafCNF c base =",
-       "  # c.toCNF ++ base; LRAT ids are positional). With --units-last",
-       "  # generation, put the base clauses first and the units last instead.",
-       "  LITS=$(awk -v n=\"$i\" '/^a /{c++; if (c==n) {sub(/^a /,\"\"); sub(/ 0$/,\"\"); print; exit}}' \"$CUBES\")",
-       "  NL=$(echo \"$LITS\" | wc -w)",
-       "  read -r NV NC < <(awk '/^p cnf/{print $3, $4; exit}' \"$BASE\")",
-       "  { echo \"p cnf $NV $((NC+NL))\"; for l in $LITS; do echo \"$l 0\"; done; grep -v '^p cnf' \"$BASE\"; } > \"$SCRATCH/leaf$i.cnf\"",
-       "  timeout \"$TIMEOUT_SOLVE\" $SOLVER $SOLVER_FLAGS \"$SCRATCH/leaf$i.cnf\" \"$SCRATCH/cert$i.lrat\" > \"$SCRATCH/solve$i.log\" 2>&1",
-       "  rc=$?",
+       "  # a rejected certificate ended the checker: do not solve the next leaf",
+       "  kill -0 $LEANPID 2>/dev/null || break"] ++ leafCnfLines ++
+      ["  # in the background, so that the signal trap runs during a long solve",
+       "  timeout \"$TIMEOUT_SOLVE\" $SOLVER $SOLVER_FLAGS \"$WORK/leaf$i.cnf\" \"$WORK/cert$i.lrat\" > \"$WORK/solve$i.log\" 2>&1 &",
+       "  SOLVEPID=$!; wait $SOLVEPID; rc=$?; SOLVEPID=",
        "  if [ $rc -eq 10 ]; then fail=3; break; fi",
-       "  if [ $rc -ne 20 ] || [ ! -s \"$SCRATCH/cert$i.lrat\" ]; then fail=99; break; fi",
-       "  kill -0 $LEANPID 2>/dev/null || { fail=99; break; }",
+       "  if [ $rc -ne 20 ] || [ ! -s \"$WORK/cert$i.lrat\" ]; then echo \"leaf $i: solver exit $rc, requeue\" 1>&2; fail=99; break; fi",
+       "  kill -0 $LEANPID 2>/dev/null || break",
        "  # feed the checker (blocks until consumed = backpressure), then drop the cert",
-       "  timeout \"$TIMEOUT_FEED\" cat \"$SCRATCH/cert$i.lrat\" > \"$f\" || { fail=99; break; }",
-       "  rm -f \"$SCRATCH/cert$i.lrat\" \"$SCRATCH/leaf$i.cnf\" \"$SCRATCH/solve$i.log\"",
+       "  # the redirection runs inside the timed process: opening a FIFO blocks",
+       "  # until the reader opens it, which a redirection in this shell would do",
+       "  # before timeout starts"] ++ feedLines ++
+      ["  rm -f \"$WORK/cert$i.lrat\" \"$WORK/leaf$i.cnf\" \"$WORK/solve$i.log\" \"$WORK/feed$i.err\"",
        "done",
        "",
        "if [ $fail -ne 0 ]; then",
-       "  kill $LEANPID 2>/dev/null; wait $LEANPID 2>/dev/null; cleanup",
-       "  [ $fail -eq 3 ] && echo \"leaf $i is SAT — the cover is falsified, do NOT requeue\" 1>&2",
+       "  [ $fail -eq 3 ] && echo \"leaf $i is SAT: the formula is satisfiable under its cube, not every leaf is unsatisfiable; do NOT requeue\" 1>&2",
        "  exit $fail",
        "fi",
-       "wait $LEANPID 2>/dev/null",
-       "rc=$(cat \"$SCRATCH/lean$J.rc\" 2>/dev/null || echo 900)",
-       "cleanup",
-       "if [ \"$rc\" = \"0\" ] && [ -s \"$SCRATCH/Chunk$J.olean\" ]; then",
-       "  DEST=\"$TOOLROOT/.lake/build/lib/lean/$(echo \"" ++ modPrefix ++ "\" | tr '.' '/')\"",
-       "  mkdir -p \"$DEST\"",
-       "  cp \"$SCRATCH/Chunk$J.olean\" \"$DEST/.C$J.$$\" && mv \"$DEST/.C$J.$$\" \"$DEST/Chunk$J.olean\"",
-       "  exit 0",
-       "else",
-       "  head -30 \"$SCRATCH/lean$J.out\" 1>&2",
-       "  exit 2",
-       "fi"]
+       "# every leaf was fed, or the checker ended early: its status decides",
+       "wait $LEANPID 2>/dev/null; LEANPID=",
+       "rc=$(cat \"$WORK/lean.rc\" 2>/dev/null || echo 900)",
+       "if [ \"$rc\" = \"0\" ]; then echo \"Chunk$J: accepted\"; exit 0; fi",
+       "tail -30 \"$WORK/lean.out\" 1>&2",
+       "checker_failed; fail=$?",
+       "[ $fail -eq 2 ] && echo \"Chunk$J: a certificate was rejected or the module did not elaborate (checker exit $rc), do NOT requeue\" 1>&2",
+       "exit $fail"]
     writeOut s!"{dir}/worker-live.sh" (String.intercalate "\n" workerLines ++ "\n")
 
   match part with
@@ -658,5 +831,5 @@ def main (args : List String) : IO UInt32 := do
     IO.println s!"lratcatch-cover-stream: {n} top cubes ({numParents} re-cubed), {numChunks} chunk(s) + {numParents} parent(s) = {totalMods} module(s) in {dir}/"
     IO.println s!"  stream + build: bash {dir}/driver.sh ARCHIVE_DIR [WAVE_SIZE]   # from package root"
     if let some kc := compactK then
-      IO.println s!"  --compact {kc}: archive certificates MUST be pre-renumbered (lratcatch-compact-renumber base K={kc}, matching block size)"
+      IO.println s!"  --compact {kc}: archive certificates MUST be pre-renumbered (lratcatch-compact-renumber base K={kc}, matching block size); worker-live.sh renumbers while it feeds (needs lake build lratcatch-compact-renumber)"
   return (0 : UInt32)

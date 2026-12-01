@@ -25,4 +25,6 @@ theorem base_unsat : base.Unsat :=
 
 #print axioms base_unsat
 
+lrat_assert_unsat base_unsat base
+
 end LRATCatcher.Examples.Schur4CC

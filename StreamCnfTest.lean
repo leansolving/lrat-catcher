@@ -1,4 +1,4 @@
-import LRATCatcher.StreamOracle
+import LRATCatcher.StreamImport
 
 open LRATCatcher
 

@@ -24,7 +24,7 @@ BIN=.lake/build/bin
 echo "== 2. DIMACS from the Lean encoder ($TERM_)"
 $BIN/lratcatch-gen schur 4 45 $EX/schur_4_45.cnf
 
-echo "== 3. cubes: all 2^$SPLIT sign patterns on variables 1..$SPLIT (with SPLIT=3: the colours of the number 1)"
+echo "== 3. cubes: all 2^$SPLIT sign patterns on variables 1..$SPLIT (with SPLIT=3: the colors of the number 1)"
 python3 examples/gen_static_cubes.py "$SPLIT" > $EX/cubes.icnf
 N=$(grep -c '^a ' $EX/cubes.icnf)
 

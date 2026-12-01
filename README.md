@@ -1,7 +1,7 @@
 # lrat-catcher
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
-[![Lean 4](https://img.shields.io/badge/Lean-v4.30.0-blue.svg)](https://lean-lang.org/)
+[![Lean 4](https://img.shields.io/badge/Lean-v4.36.0-blue.svg)](https://lean-lang.org/)
 
 Import SAT solver certificates into Lean 4 as theorems, by reflection.
 
@@ -18,7 +18,7 @@ There is no Mathlib dependency.
 
 ## Requirements
 
-- **Lean 4**, version pinned by `lean-toolchain` (currently `v4.30.0`).
+- **Lean 4**, version pinned by `lean-toolchain` (currently `v4.36.0`).
   Install [`elan`](https://github.com/leanprover/elan); `lake` fetches the
   toolchain on first build.
 - **A SAT solver**, needed by the commands that run the solver at build time
@@ -30,13 +30,25 @@ There is no Mathlib dependency.
   The worked example `examples/schur4cc/run.sh` calls a system `cadical` 3.x.
   Every other command, including the showcase tests, replays an existing
   `.lrat` file and needs no solver.
+- **RAT steps on Lean v4.36.0.** In native mode, the core LRAT checker of Lean
+  v4.36.0 checks a RAT step several times more slowly than the one of v4.30.0
+  (about 4 to 5 times per RAT step in a standalone reproduction); certificates
+  without RAT steps are not affected. The cause and the fix are in Lean core
+  ([lean4 issue 16731](https://github.com/leanprover/lean4/issues/16731),
+  [pull request 16762](https://github.com/leanprover/lean4/pull/16762)): the
+  first Lean release that contains the fix removes the slowdown, with no change
+  to the checker code of this library.
 
-The core LRAT checker does not support bounded variable addition (BVA), which
-CaDiCaL 3 performs as "factoring": it introduces extension variables, and
-certificates that use them are soundly rejected. With CaDiCaL 3 and later,
-generate certificates with `cadical --lrat --no-binary --no-factor`;
-`lrat_decide` and `lrat_stream` add `--no-factor` automatically. The bundled
-CaDiCaL (2.x) does not factor.
+Certificates with extension variables, as CaDiCaL 3 produces with bounded
+variable addition ("factoring", option `--factor`), are checked like any other:
+the LRAT checker of Lean v4.36.0 has no variable bound (the checker of earlier
+Lean versions had one and rejected them). `--no-factor` is therefore optional
+and not passed: `lrat_decide` calls the solver with `--lrat --no-binary` (an
+ASCII certificate), `lrat_stream` with `--lrat` only (the solver's default
+format; the stream reader detects ASCII or binary from the first byte). The
+bundled CaDiCaL (2.x) does not factor, and CaDiCaL 3.0.1 factors only when
+`--factor` is given. `LRATCatcher/Tests/FactorTest.lean` imports a certificate
+with extension variables.
 
 ## Build
 
@@ -46,16 +58,67 @@ lake build LRATCatcher.Tests.ReflectTest     # one worked example
 ```
 
 `lake build` builds the library only. The worked examples are the modules in
-`LRATCatcher/Tests/`, each built by name; to build them all:
+`LRATCatcher/Tests/`, each built by name. The whole test set is run, one
+process at a time, by
 
 ```sh
-for t in ReflectTest CoverTest KernelTest DecideTest LeafBench SchurTest RamseyTest; do
-  lake build LRATCatcher.Tests.$t
-done
+scripts/run_all_tests.sh           # prints one line per step, ends with ALL OK
+scripts/run_all_tests.sh --quick   # the same without LeafBench
 ```
 
-`DecideTest` and `LeafBench` invoke the solver at build time (`LeafBench`
-solves PHP(10,9) and takes ~10 s); the others replay shipped certificates.
+It runs `lake build`, then the test modules
+
+```
+ReflectTest CoverTest KernelTest DecideTest LeafBench SchurTest RamseyTest
+ValidateTest StreamTest StreamCmdTest TwoStreamTest PresolveTest
+StreamChainPadTest RatTest SnapshotEdgeTest FactorTest StreamAcceptsTest
+StreamAuditTest NumeralInstanceTest StatementFidelityTest CommandValidateTest
+EscapeTest StreamCheckCmdTest
+```
+
+and the root-level `StreamCnfTest.lean`, each with `lake lean FILE` (elaborated
+afresh: a `lake build` of an unchanged module replays its cached result, and
+certificate files are not Lake dependencies), and then the scripts below.
+`TestSupport` and `InitSupport` in `LRATCatcher/Tests/` contain no tests of
+their own: `StatementFidelityTest` imports both, `CommandValidateTest` imports
+`TestSupport`. `StreamFifoTest` is run by `scripts/stream_fifo.sh`.
+Each listed test module also builds with `lake build LRATCatcher.Tests.<Name>`
+(the script builds them all in one call first); cases that cannot be compiled
+to C on this Lean version (a hand-declared `_unsafe_rec` constant triggers a
+compiler panic in C output) are in `scripts/soundness_tests.sh`
+(`Tests/Negative/N15.lean`). The scripts:
+
+```sh
+scripts/soundness_tests.sh             # failed checks that end the Lean process, LRATCatcher/Tests/Negative/
+scripts/soundness_tests.sh --selftest  # the runner reports wrong expectations as failures
+scripts/stream_fifo.sh 1               # StreamFifoTest, certificate streamed through a FIFO
+scripts/worker_exitcodes_test.sh       # exit codes of the generated worker-live.sh
+```
+
+`scripts/soundness_tests.sh` is a required part of the test set, not an
+optional extra. A failed stream check does not return to Lean (the process
+exits with code 1, or the check does not finish), so its cases (and the input
+validation of the module generators, which exit) cannot be written as a Lean
+test module: an implementation that returned `true` or `false` on a failed
+check instead of exiting would pass every test module and fail only there.
+Rerun it on every new Lean toolchain: that the compiled stream check returns
+`true` only after an accepting run, and otherwise does not return (*Failure*
+in section "Streaming import"), is audited, not proved, and depends on what
+the compiler does with its `unsafe` implementation (section "One-sided
+acceptance" of `LRATCatcher/StreamImport.lean`).
+
+`DecideTest`, `LeafBench` and `StreamCmdTest` invoke the solver at build time
+(`LeafBench` solves PHP(10,9) and takes ~10 s); the others replay shipped
+certificates. `StreamFifoTest` reads its certificate from the FIFO
+`.lake/stream-test/cert.fifo` and fails without it by design;
+`scripts/stream_fifo.sh` creates the FIFO and starts `cadical` writing into it.
+Time bounds of the scripts, in seconds: `STEP_TIMEOUT` (default 900) for each
+step of `scripts/run_all_tests.sh` (1800 for `soundness_tests.sh`),
+`CASE_TIMEOUT` (default 600) for each case of `scripts/soundness_tests.sh`,
+both applied when `timeout` is installed, and `CHECK_TIMEOUT` (default 300)
+for the checker of `scripts/stream_fifo.sh`, which needs `timeout`.
+Before a release, build and run the tests from a fresh clone: `.olean` files of
+deleted modules in an old `.lake` directory can still be imported.
 
 ## Usage
 
@@ -100,9 +163,10 @@ Further commands, with worked examples under `LRATCatcher/Tests/`:
   per-cube refutations in parallel with `lratcatch-cover-parallel` (see
   [Parallel cube-and-conquer](#parallel-cube-and-conquer)).
 
-Every command has a `+kernel` variant, for example
-`lrat_decide +kernel name "f.cnf"` (see Trust base). Certificate paths are
-relative to the directory where `lake` runs, which is the package root.
+`lrat_reflect`, `lrat_reflect_cnf` and `lrat_decide` have a `+kernel`
+variant, for example `lrat_decide +kernel name "f.cnf"` (see Trust base).
+Certificate paths are relative to the directory where `lake` runs, which is
+the package root.
 
 ## Parallel cube-and-conquer
 
@@ -150,8 +214,9 @@ boundaries as plain-data snapshots, and composes the per-chunk checks with
 proved lemmas. Memory is then bounded by the chunk size plus the checker's
 clause array. That array keeps one slot per clause id ever allocated, so on
 long certificates it still grows with the largest id even though almost every
-clause has been deleted; the compaction described below removes that growth
-and bounds memory by the live clauses alone.
+clause has been deleted; the compaction described below removes that growth:
+the clause array then holds the clauses live at the last compaction plus those
+added since (at most `K` blocks), besides the reader's input buffers.
 
 ```sh
 lake exe lratcatch-stream-gen chunk base.cnf cert.lrat Name chunkLines [--delete-cert]
@@ -173,38 +238,131 @@ LRAT output is checked as it streams through a FIFO:
 lrat_stream php_unsat "examples/php43/base.cnf"
 ```
 
-The soundness theorem quantifies over every possible stream, so the added
-trust over native mode is exactly the small audited reader shim
-(`LRATCatcher/StreamOracle.lean`; see its module docstring for the trust
-discussion). The resulting `.olean` carries the theorem but no replayable
-evidence — rebuilding re-runs the solver.
+The resulting `.olean` carries the theorem but no replayable evidence —
+rebuilding re-runs the solver.
+
+*Trust.* The commands prove `streamAcceptsAt path cnf fuel = true` (or
+`streamAcceptsAtC`, compacting) by one `native_decide`. It is defined
+classically as "some feed passes the verified check `checkStreamCnf`", and
+`streamAcceptsAt_sound` turns it into `cnf.Unsat`; `path` does not occur in the
+value. The path argument has no logical meaning (two paths give definitionally
+equal terms), and for `lrat_stream` the axiom contains a temporary FIFO path,
+so the `.olean` of such a module differs from build to build. The output of
+the stream reader is not trusted: any sequence of blocks
+is a feed (only the reader's memory safety rests on the runtime). Trusted
+beyond the kernel: the compiler and runtime on pure code; the `implemented_by`
+wiring (the implementation runs the `IO` term `streamCheck` on its own
+arguments, which runs the loop `streamLoopM` on the stream, returns `true`
+only when that run gives `.ok (.ok ())`, and has no path that returns
+`false`); and one premise that is not proved. `streamAcceptsAt` and
+`streamAcceptsAtC` are the only `implemented_by` declarations in the library's
+own modules
+(`LRATCatcher/Tests/StreamAuditTest.lean`); core and Std code reachable from
+the checker contains `implemented_by` and `extern` primitives of its own, which
+belong to the trusted compiler and runtime. The loop is one definition,
+generic in the monad; its run in `Id` is proved equal to the verified check
+(`streamLoopM_checkStreamCnf`, `streamLoopM_checkStreamCnfC`), and if the `IO`
+term `streamCheck cnf path fuel none` has the value `.ok (.ok ())` on some
+world, some feed passes the verified check (`streamCheck_checkStreamCnf`,
+`streamCheck_checkStreamCnfC`; for the loop, `streamLoopM_est` holds for every
+reader and world). The premise that is not proved: the compiled code computes
+the value of the `IO` term (compiler and runtime, with the reader's primitives
+interpreted as some state transformer on the world token). The
+layer keeps no state between evaluations. Details: the module docstring of
+`LRATCatcher/StreamImport.lean`.
+
+*Failure.* In stream mode (`lrat_stream`, `lrat_stream_cnf`,
+`lrat_stream_cnf_compact`) a failed check is not reported as an error of the
+command. The Lean process exits with code 1 and a message on stderr naming
+the path and the reason (a satisfiable input, a missing, truncated or invalid
+stream), or it does not finish (a FIFO that no writer opens, or whose writer
+stops sending without closing it; an ASCII stream without line ends). No
+theorem and no `.olean` are produced, and the rest of the module is not
+elaborated. In an editor the Lean file worker ends and the message goes to
+the language server's log. After a failed `lrat_stream` the temporary
+directory of its FIFO is left behind.
+
+To find the reason, run the diagnostic command on the same formula and stream
+(a file; a FIFO is consumed by each read, so feed it again):
+
+```lean
+lrat_stream_check (t) "path"                 -- the check of lrat_stream_cnf
+lrat_stream_check_compact (t) "path" K       -- the check of lrat_stream_cnf_compact
+lrat_stream_check_file "base.cnf" "path" [K] -- the formula from a DIMACS file
+```
+
+It is diagnostic only: it proves nothing, adds nothing to the environment and
+does not end the process. It runs the same reader and the same loop
+`streamLoopM` as the import, as an ordinary evaluation (`#eval`, compiled code
+for `t`), and reports `accepted: N blocks` as information or the reason as an
+error at the command. For a regular file a second read finds the first failing
+action (block and action index from 0, line for ASCII) or the end of the
+stream or the malformed data, and the first clause id that is not the
+position the checker gives the clause. The second read costs about one more
+pass over the certificate up to the failing block (none for a binary stream
+that ended), so a failed check takes at most about twice as long as the check
+itself. For example, `examples/php43/leaf1.lrat` with the last hint of line 9
+removed:
+
+```
+error: lrat_stream_check: stream check failed (leaf1.hint9.lrat): block 0 rejected by the checker
+reader: ASCII, 4096 lines per block, 1 block read
+first failing action: block 0, action 8 (line 9): RUP addition of clause 28: literals [-3], hints [24, 26, 18, 20, 3, 5]
+```
+
+and a certificate checked with compaction that is not renumbered:
+
+```
+error: lrat_stream_check_compact: stream check failed (leaf1.pad.lrat): block 1 rejected by the checker
+reader: ASCII, 4096 lines per block, compaction every 1 block, 2 blocks read
+first failing action: block 1, action 0 (line 4097): RUP addition of clause 24: literals [-4], hints [1, 6]
+first clause id that is not the checker's position: block 1, action 0 (line 4097): clause id 24, position 23
+the certificate looks not renumbered for k = 1 and block size 4096 (lratcatch-compact-renumber)
+```
+
+More cases: `LRATCatcher/Tests/StreamCheckCmdTest.lean`.
 
 **Downstream stream commands.** A project that defines its own streaming
-command should use the helpers `withStreamFeed` (stream reset, per-import
-opaque feed, reset in a `finally`) and `elabNativeStreamTheorem` (the
-synchronous, heartbeat-unlimited `native_decide` theorem) from
-`LRATCatcher/StreamOracle.lean` instead of copying the pattern.
-`lrat_stream`, `lrat_stream_cnf` and `lrat_stream_cnf_compact` are built from
-them.
+command should use `elabStreamImport` from `LRATCatcher/StreamImport.lean`
+(the theorem `streamAcceptsAt_sound path t streamFuel (by native_decide)`,
+elaborated synchronously without a heartbeat limit) instead of copying the
+pattern. `lrat_stream_cnf` and `lrat_stream_cnf_compact` are built from it.
 
-**Compaction (memory bounded by live clauses).** `lrat_stream_cnf_compact name
+**Compaction (memory bounded by the live clauses).** `lrat_stream_cnf_compact name
 (cnf) "path" K` and `lratcatch-cover-stream --compact K` check a stream with
 `checkStreamCnfC`, which every `K` feed blocks drops the deleted slots from
 the clause array and shifts the live clauses down (`compactSnapshot`; the
-model set is preserved, `liff_restoreD_compactSnapshot_serialize`). The
+clause list is preserved, `toCNF_restoreD_compactSnapshot_serialize`). The
 certificate must then carry ids and hints renumbered to the compacted
 positions: `lratcatch-compact-renumber base.cnf in.lrat out.lrat K` does this
 streaming, line by line, with the same `K` and block size (`-` for
 stdin/stdout, so it sits in a `zstd` pipeline). `K` is part of the checked
-statement; a wrong renumbering fails the check and can never make it succeed.
+statement; `K = 0` disables compaction (no renumbering needed). Between two
+compactions the clause array grows by the clauses of up to `K` blocks, and the
+reader holds one block and its input buffer (up to 1 MB per read in binary
+mode), so memory follows the live clauses only up to these terms. A wrong renumbering cannot establish a false refutation: it may make
+the check fail, or it may describe another valid deduction, which the check then
+accepts.
+
+The block size of the stream reader is set by the environment variable
+`LRATCATCHER_STREAM_BLOCK`: lines (ASCII) or actions (binary) per block,
+default 4096 (also when the variable is unset, `0` or not a number). It does
+not affect soundness, since every block is checked. The compacting commands
+need the block size with which the certificate was renumbered
+(`lratcatch-compact-renumber --block B`, default 4096); with `--compact`, the
+generated `worker-live.sh` exports the value it passes to the renumbering
+tool.
+
 A related tool, `lratcatch-normalize base.cnf in.lrat out.lrat`, rewrites
 certificates whose addition ids have gaps (as `drat-trim -L` produces) to the
 dense numbering the core checker expects.
 
 **Certified presolve.** A simplification run of the solver
 (`cadical -P4 -c 0 -d 0 --lrat --no-binary --no-factor F.cnf deriv.lrat`)
-yields an LRAT *derivation* F ⊢ F′ without the empty clause. `derive` mode
-checks it once and externalizes the derived formula:
+yields an LRAT *derivation* F ⊢ F′ without the empty clause. Here F ⊢ F′
+means refutation transfer: a refutation of F′ gives one of F (with RAT steps,
+F need not entail F′). `derive` mode checks it once and externalizes the
+derived formula:
 
 ```sh
 lake exe lratcatch-stream-gen derive base.cnf deriv.lrat Name chunkLines
@@ -212,7 +370,8 @@ lake exe lratcatch-stream-gen derive base.cnf deriv.lrat Name chunkLines
 
 This emits `fprime.cnf` (the derived formula, original variable names) for
 cubing and solving, plus a proved transfer theorem
-`deriv_transfer : (externSnap snapN).Unsat → base.Unsat`; refute the derived
+`deriv_transfer : (externSnap snapM).Unsat → base.Unsat`, where `snapM` is the
+snapshot after the last of the `M` chunks (module `SnapM`); refute the derived
 formula with the cube-and-conquer machinery (`lrat_cover_reflect_cnf` on the
 `externSnap` term, or `lratcatch-cover-parallel`) and compose. The derivation
 is checked once, not per leaf. `LRATCatcher/Tests/PresolveTest.lean` is a
@@ -222,21 +381,247 @@ complete worked example.
 
 - **Native mode** (default): the Lean kernel and the compiler. Each imported
   theorem carries one `native_decide` axiom, visible under `#print axioms`.
-- **Kernel mode** (`+kernel`): the Lean kernel alone, with the standard axioms
-  and no `native_decide` axiom. It is slower and embeds the CNF as a literal
-  term. Use it as a trust dial, and for the RAT cases that the configured native
-  path does not cover.
+- **Kernel mode** (`+kernel`): the Lean kernel alone. The axiom check (below)
+  rejects every axiom whose name has a `_native` component or is one of the
+  global native-evaluation axioms of earlier Lean versions
+  (`Lean.ofReduceBool`, `Lean.ofReduceNat`, `Lean.trustCompiler`; none of
+  them exists in Lean v4.36.0), also when a constant of the statement uses
+  it, and allows the standard axioms and the other axioms of the constants of
+  the statement, in every mode. So `lrat_reflect +kernel` and `lrat_decide +kernel`, whose statement is
+  a CNF literal of core constants, use no native evaluation; for
+  `lrat_reflect_cnf +kernel` this holds only up to what the constants of the
+  user's statement carry (an axiom of theirs is allowed, also one of native
+  evaluation under a name the check does not know). It is slower and embeds the CNF as a literal
+  term (clauses as `CNF.Clause.ofLiterals [...]`). Its checker
+  (`LRATCatcher.checkKernel`, full RAT) has its own soundness proof against
+  the CNF lemmas of Lean core. It is designed after the native checker;
+  agreement is tested, not proved, and it accepts some certificates the
+  native checker rejects (a hint clause containing an atom in both
+  polarities; see `LRATCatcher/Kernel.lean`). Use it as a trust dial.
 
 In both modes the trusted statement contains the DIMACS parser, the CNF, or
 both, so the theorem says exactly what the input files say.
 
+Commands whose statement is determined by a file or by numbers (`lrat_reflect`
+and `lrat_decide` in both modes, `lrat_cover_reflect`, `lrat_stream`,
+`schur_lrat`, `ramsey_lrat`) elaborate the theorem at the use site and then
+compare its declared type with an `Expr` built without elaboration from the
+file content and the numbers (`elabTheoremChecked` in
+`LRATCatcher/Reflect.lean`; syntactic equality, not definitional equality). If
+an instance, notation, macro or elaborator in scope changed the statement (for
+example a `macro_rules` for a numeral or for the DIMACS string literal), the
+command fails and the theorem is not added
+(`LRATCatcher/Tests/StatementFidelityTest.lean`,
+`LRATCatcher/Tests/NumeralInstanceTest.lean`). The guarantee is about the
+file content the command reads and the arguments that reach its elaborator: a
+user macro on the whole command rewrites the arguments before the library sees
+them and is outside any check inside the command (a `macro_rules` that rewrites
+`schur_lrat x 3 13 "f.lrat"` to `schur_lrat x 3 14 "f.lrat"` makes the written
+invocation add `x : ¬ hasKSchurFreeColoring 3 14`). The check does not explain the
+constants of the statement: a reader must still know `parseDimacs`,
+`CNF.Unsat` and the predicates of `schur_lrat` and `ramsey_lrat`. Commands that
+take a user term (`lrat_reflect_cnf`, `lrat_cover_reflect_cnf`,
+`lrat_stream_cnf`, `lrat_stream_cnf_compact`) state the theorem about what that
+term elaborates to in the context of use, instances, notation, macros and open
+namespaces included; `K` of `lrat_stream_cnf_compact` is an input of the check,
+not part of the statement. In case of doubt, read a statement with `#print` or
+`set_option pp.explicit true`.
+
+Every command, those that take a user term included, also checks the axioms of
+the theorem it added, as the kernel accepted it (`elabTheoremGuarded`; it
+waits for an asynchronously elaborated proof): no `sorryAx`; otherwise only
+`propext`, `Classical.choice`, `Quot.sound`, the native-evaluation axioms that
+the command itself added for this theorem (named
+`<name>._native.<tactic>.ax_<i>…`, of type `e = true`; none in kernel mode),
+and the axioms of the constants of a user-given statement (in kernel
+mode without native-evaluation axioms, see Trust base). A proof
+replaced by `sorry` (option `debug.proofAsSorry`, a syntax handler that rewrites
+the `native_decide` or `decide +kernel` tactic) or one that uses another axiom
+makes the command fail; the theorem is not added, and the environment, the
+scopes and the cached `maxRecDepth` are restored (`StatementFidelityTest`,
+`Tests/Negative/N14.lean`). The own native-evaluation axioms are recognized
+also when the command is invoked from a user macro (the theorem name then has
+macro scopes).
+Not covered: the axioms of the constants of a user-given statement are allowed
+as they are, except in kernel mode: there the check rejects also among them
+every axiom with a `_native` name component and the three global
+native-evaluation axioms listed under Trust base (a native-evaluation axiom
+under another name passes). `#print axioms` lists the axioms of any theorem.
+
+Generated modules (`lratcatch-stream-gen`, `lratcatch-cover-stream`,
+`lratcatch-cover-parallel`) are elaborated in the context of their imports,
+with `--import` modules included. Their final theorem states `base.Unsat` for
+`base` as defined in the generated `Base` module. A base given as a DIMACS
+file is defined there by `lrat_dimacs_def base "«file contents»"`, which
+elaborates `def base : CNF Nat := LRATCatcher.parseDimacs "…"` and checks
+that its value is the `Expr` of `parseDimacs` applied to the text that reaches
+the command; a string-literal handler of an imported module makes it fail
+instead of changing the formula (`StatementFidelityTest`, section
+`Generated`). It also requires a safe, computable definition without
+`implemented_by`, `extern`, `export`, `init`, `builtin_init`, a `csimp` rule
+or a constant `base._unsafe_rec` (which the code generator compiles in place
+of `base`), and that the command added no declaration other than `base`, so
+that native evaluation of propositions about `base` runs its definition
+(sections `Attrs`, `InitRec`). The generators escape the embedded text (`"`,
+`\`, CR, tab and the other control characters), so the string literal is the
+file content byte for byte, CR LF line ends included (`Tests/EscapeTest.lean`).
+`lrat_dimacs_def` ties `base` to the text embedded in the generated
+`Base.lean`, not to the CNF file on disk that was given to the solver: whoever
+relies on the theorem compares the embedded text with the intended file. For
+example, after `lake build LRATCatcher.Generated.Name.Base`, the file
+
+```lean
+import LRATCatcher.Generated.Name.Base
+#eval show Lean.MetaM Unit from do
+  let some (.app _ (.lit (.strVal s))) := (← Lean.getConstInfo `LRATCatcher.Generated.Name.base).value?
+    | throwError "base is not parseDimacs of a string literal"
+  unless s == (← IO.FS.readFile "base.cnf") do throwError "the embedded text differs from the file"
+```
+
+run with `lake env lean FILE` from the package root ends with an error if the
+text differs from `base.cnf`, and prints nothing otherwise.
+A base given by `--base-term` or `--chain-prev` is a user term and is not
+checked; a reader inspects its definition.
+
+The final theorem `base_unsat` of `Main` is an ordinary `theorem`; the
+generated `Main` ends with `lrat_assert_unsat base_unsat base`, which adds
+nothing and fails unless `base_unsat` is a theorem of type
+`Std.Sat.CNF.Unsat base` (the `Expr`), its axioms are the standard ones, axioms
+of `base` (of a user base term), and native-evaluation axioms of theorems of
+the generated module set (modules under the root of `Main`'s module), with no
+`sorryAx`, and `base` has none of the code replacements just listed. A
+native-evaluation axiom must have the name `<owner>._native.<tactic>.ax_<i>…`
+(the owner is read up to the last `_native` component, so a theorem in a
+namespace `_native` is found), the type `e = true`, and an owner theorem of the
+module set whose proof mentions it. This is a plausibility check, not
+provenance: an axiom declared with this name, type and use passes.
+
+The intermediate theorems of the generated modules (chunk, step, leaf, cover
+and `cubes_eq` theorems) are ordinary `theorem … := … (by native_decide)`
+declarations, not commands of the library, and are not checked one by one. The
+final check covers them through `base_unsat`: its axioms are collected
+transitively, so a `sorry`, a user axiom or a native-evaluation axiom from
+outside the module set in any of them makes `lrat_assert_unsat` fail. It does
+not show that a native-evaluation axiom came from an evaluation, nor anything
+about declarations that `base_unsat` does not use. In derive mode
+(`lratcatch-stream-gen derive`) the final theorem `deriv_transfer` is an
+implication and is not checked by `lrat_assert_unsat`.
+
+What the checks guarantee, in short:
+
+- **Statement**: for the commands determined by a file or by numbers, the
+  statement is the `Expr` built from the file content and the arguments that
+  reach the command.
+- **Axioms**: every theorem a command adds has no `sorryAx` and only the
+  standard axioms, the command's own native-evaluation axioms (none in kernel
+  mode) and the axioms of the constants of its statement (in kernel mode
+  without the native-evaluation axioms that the check recognizes).
+- **Base definition**: `lrat_dimacs_def` defines `parseDimacs` of the given
+  text as an ordinary definition whose compiled code is its definition.
+- **Final theorem of generated modules**: `lrat_assert_unsat` checks its
+  statement, its axioms and the code replacements of `base`.
+
+The checks protect against what the context of use can do by ordinary means:
+instances, notation, coercions, macros and elaborators acting on the syntax
+the commands generate, options that replace proofs (`debug.proofAsSorry`), and
+attributes on the generated definition. They are not a sandbox. A file that
+runs its own meta code (an elaborator calling `addDecl` or `modifyEnv`, an
+attribute handler, `initialize`, `#eval` of a command), declares axioms, or
+installs compiled-code replacements (`implemented_by`, `extern`, `export`,
+`csimp`, `init`, a constant `c._unsafe_rec`) for constants its statements or
+proofs mention can make native evaluation compute something other than the
+kernel term, as with `native_decide` in plain Lean; an axiom that such code
+adds under the name of a native-evaluation axiom counts as one. A macro on a
+whole command is outside the checks as well (see above). The reader of a
+development therefore checks its imports and non-generated files for such
+declarations, for example with
+
+    grep -rnwE 'axiom|implemented_by|extern|export|csimp|init|builtin_init|initialize|builtin_initialize|_unsafe_rec|addDecl|modifyEnv|elab|elab_rules|macro|macro_rules|run_cmd|run_elab|run_meta|#eval|unsafe' --include='*.lean' DIR
+
 Certificate files are read at elaboration time and are not tracked as Lake
-build dependencies. After editing a `.cnf` or `.lrat`, make any content change
-to the importing `.lean` file (e.g. edit a comment), or compile it directly
-with `lake env lean <file>`. `touch` is *not* sufficient: Lake decides
-up-to-dateness by content hash, and it also replays previously *failed*
-builds from cache — so nothing re-runs and a stale `.olean` (or a stale
-error) keeps the old contents.
+build dependencies, so after editing a `.cnf` or `.lrat`, `lake build`
+replays the cached `.olean` without reading the new file. To re-check and
+update the build, make any content change to the importing `.lean` file (e.g.
+edit a comment) and run `lake build`. `touch` is *not* sufficient: Lake
+decides up-to-dateness by content hash. `lake lean <file>` builds the imports
+and re-checks the file with the precompiled library loaded (`lake env lean
+<file>` also re-checks, but runs the project's code in the interpreter);
+neither writes an `.olean`, so a later `lake build` still replays the old
+result.
+
+## Changes for downstream users
+
+Relative to version 0.2.x and the pre-release tag `v0.3.0-lean4.36`:
+
+- **Lean version.** Lean v4.36.0 (version 0.2.x: v4.30.0); certificates with
+  extension variables are accepted (section "Requirements").
+- **Module renamed.** The module `LRATCatcher.StreamOracle` is now
+  `LRATCatcher.StreamImport` (`LRATCatcher/StreamImport.lean`); there is no
+  module under the old name. Generated module sets import it: regenerate them
+  (or change their import line).
+- **Stream commands fail by ending the process.** A failed check of
+  `lrat_stream`, `lrat_stream_cnf` or `lrat_stream_cnf_compact` is not a
+  command error: the Lean process exits with code 1 and prints
+  `lrat-catcher: stream check failed (<path>): <reason>; terminating (run
+  lrat_stream_check for details)` on stderr; no `.olean` is written (section
+  "Streaming import").
+- **Diagnostic command.** `lrat_stream_check (t) "path"`,
+  `lrat_stream_check_compact (t) "path" K` and `lrat_stream_check_file
+  "base.cnf" "path" [K]` run the check of the import with the same reader and
+  loop as an evaluation, prove nothing and add nothing to the environment, and
+  report the result as a message instead of ending the process, for example
+  `lrat_stream_check (examples/php43/leaf1.lrat): accepted: 1 block (ASCII,
+  4096 lines per block)`, or an error with the reason and the first failing
+  action:
+  `first failing action: block 0, action 8 (line 9): RUP addition of clause 28: literals [-3], hints [24, 26, 18, 20, 3, 5]`
+  (section "Streaming import", *Failure*).
+- **Removed declarations.** `certFeed`, `certFeedImpl`, `FeedTy`,
+  `withStreamFeed`, `streamReset`, `elabNativeStreamTheorem`, the per-import
+  feed constants `<name>_feed`, the environment variable
+  `LRATCATCHER_STREAM_PATH`, and the module `LRATCatcher.StreamFeedIrrel` with
+  its `*_feed_agree` theorems. A downstream streaming command uses
+  `elabStreamImport`.
+- **Axiom of streamed theorems.** The native-evaluation axiom of a streamed
+  theorem now states `streamAcceptsAt path cnf fuel = true` (compacting:
+  `streamAcceptsAtC path cnf fuel k = true`), turned into `cnf.Unsat` by
+  `streamAcceptsAt_sound` (`streamAcceptsAtC_sound`).
+- **Checks that can reject a command that used to succeed.** Every command
+  checks the axioms of its theorem, and the commands whose statement is
+  determined by a file or by numbers also check the statement; on failure the
+  theorem is not added and the error is one of
+  - `<cmd>: the elaborated statement of '<n>' differs from the one the command intended (…); the theorem was not added`
+  - `<cmd>: the proof of '<n>' depends on the axiom(s) [...], not allowed[ in kernel mode (no native-evaluation axiom)]…; the theorem was not added`
+  - `<cmd>: no theorem '<n>' was added`, `<cmd>: '<n>' was not added as a theorem`
+
+  Kernel mode rejects every axiom with a `_native` name component and
+  `Lean.ofReduceBool`, `Lean.ofReduceNat`, `Lean.trustCompiler`, also as
+  axioms of the constants of a user statement.
+- **New commands in generated modules.** The generators now write
+  `lrat_dimacs_def base "…"` in `Base` (for a DIMACS base) and
+  `lrat_assert_unsat base_unsat base` at the end of `Main` (not in derive
+  mode); `StreamGen` modules import `LRATCatcher.Reflect`. Regenerate
+  existing module sets. Their errors:
+  - `lrat_dimacs_def: '<n>' was not defined as LRATCatcher.parseDimacs of the given text (…)`
+  - `lrat_dimacs_def: the definition of '<n>' is not an ordinary definition: <reasons> (…)`
+  - `lrat_assert_unsat: '<thm>' is not a theorem`, `lrat_assert_unsat: the statement of '<thm>' is … not the Expr …`
+  - `lrat_assert_unsat: '<base>' carries [...]: native evaluation of propositions about it does not run its definition`
+  - `lrat_assert_unsat: the proof of '<thm>' depends on the axiom(s) [...], not a standard axiom, an axiom of '<base>', or a native-evaluation axiom of a theorem of the modules under '<root>'`
+
+  A final theorem whose proof uses native-evaluation theorems from modules
+  outside the generated module set, or a base with a code replacement, now
+  fails.
+- **`escLean` moved.** The executables no longer define a global `escLean`;
+  use `LRATCatcher.escLean` (`LRATCatcher/Basic.lean`). It also escapes CR,
+  tab and the other control characters, so embedded text keeps CR LF line ends.
+- **Worker exit codes** (`worker-live.sh` of `lratcatch-cover-stream`):
+  acceptance is decided by the checker's status, not by the exit code of the
+  feed; 2 for a rejected certificate, a module that did not elaborate, or a
+  checker ended by a signal other than HUP, INT, KILL, ALRM, TERM, XCPU; 99
+  (requeue) for those six, a missing status, infrastructure failures and a
+  worker stopped by INT, TERM or HUP. Work files are in a job-private
+  directory under `SCRATCH`. Regenerate the scripts.
+- **Tests.** `scripts/soundness_tests.sh` is a required part of the test set;
+  `scripts/run_all_tests.sh` runs everything (section "Build").
 
 ## Integrating into a Lake project
 
@@ -278,14 +663,14 @@ encoding; its certificates (85 GB) are too large to ship here.
 `python3`) runs the whole cube-and-conquer pipeline on one core: the Lean
 encoding `Schur.encodeK 4 45` is printed to DIMACS, split into eight cubes,
 each leaf is refuted by CaDiCaL, the eight certificates (about 280 MB) are
-checked as they stream from disk, the 118-byte cover certificate is embedded,
-and the proved lemma `cover_unsat` composes everything into
+checked as they stream from disk, the cover certificate (118 bytes as checked
+in) is embedded, and the proved lemma `cover_unsat` composes everything into
 
 ```lean
 theorem S4 : schurNumber 4 44
 ```
 
-stated about colourings, with one `native_decide` axiom per leaf plus one for
+stated about colorings, with one `native_decide` axiom per leaf plus one for
 the cover. `examples/schur4cc/README.md` walks through every command and
 explains what the theorem states; the generated modules are checked in under
 `LRATCatcher/Examples/Schur4CC/`.
@@ -299,8 +684,10 @@ explains what the theorem states; the generated modules are checked in under
   [Parallel cube-and-conquer](#parallel-cube-and-conquer)).
 - `lake exe lratcatch-cover-stream base.cnf cubes.icnf cover.lrat recubed.txt subicnfdir negsubdir streamdir Name [K] [--base-term T --import M] [--root R] [--rel] [--units-last] [--compact KC] [--part …]`
   emits a cube-and-conquer module set whose leaf certificates are *streamed*
-  (`lrat_stream_cnf`, one axiom per leaf; from files or FIFOs), with an
-  optional second cubing level for re-cubed leaves and an optional encoder
+  (`lrat_stream_cnf`, one axiom per leaf; a stream path is a file or a FIFO:
+  the generated `driver.sh` feeds FIFOs from a zstd archive, the generated
+  `worker-live.sh` feeds them from a live solver through a scratch file),
+  with an optional second cubing level for re-cubed leaves and an optional encoder
   term as the base (see the worked example above).
 - `lake exe lratcatch-stream-gen (chunk|derive) base.cnf cert.lrat Name chunkLines [--delete-cert]`
   emits a chunked module set for one large certificate, or checks a

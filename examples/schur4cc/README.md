@@ -9,7 +9,8 @@ bash examples/schur4cc/run.sh     # from the package root
 ```
 
 It needs Lean (via `elan`), `cadical` 3.0 or later in `PATH` (or
-`CADICAL=/path/to/cadical`), and `python3`. The eight leaf certificates
+`CADICAL=/path/to/cadical`), and `python3` (the script calls it in step 3, for
+`gen_static_cubes.py`). The eight leaf certificates
 (about 280 MB in total) are written to `examples/schur4cc/leaves/`, which git
 ignores; everything else the script produces is small and is checked in, so
 the resulting modules can be read without running anything.
@@ -20,26 +21,29 @@ The script runs the pipeline that the large case studies of the paper run at
 scale, with the same tools, in the same order.
 
 1. **Encoding, in Lean.** `LRATCatcher.Schur.encodeK 4 45` is the CNF "a
-   Schur-free 4-colouring of {1,…,45} exists": variable `(i-1)·4 + c` says
-   "number i has colour c" (`LRATCatcher/Showcases/Schur.lean`). The
+   Schur-free 4-coloring of {1,…,45} exists": variable `(i-1)·4 + c` says
+   "number i has color c" (`LRATCatcher/Showcases/Schur.lean`). The
    soundness theorem `no_k_schur_free_of_unsat` proves that an unsatisfiable
-   encoding rules out every Schur-free colouring.
+   encoding rules out every Schur-free coloring.
 2. **DIMACS from the encoding.** `lratcatch-gen schur 4 45 schur_4_45.cnf`
    prints exactly that term (180 variables, 2,069 clauses); the printer is the
    inverse of the parser, checked on every file it writes.
 3. **Cubes.** `gen_static_cubes.py 3` produces the eight sign patterns on
-   variables 1..3, the colours of the number 1 (`cubes.icnf`, iCNF format).
+   variables 1..3, the colors of the number 1 (`cubes.icnf`, iCNF format).
    Any cuber will do; the cubes are input, never trusted.
 4. **Leaves.** `lratcatch-export` writes one CNF per cube (the cube's unit
    clauses first, then the base) and `negcubes.cnf`, whose clauses are the
    negated cubes.
 5. **Solving.** `cadical --lrat --no-factor` refutes each leaf and writes a
    binary LRAT certificate `leaves/leaf<i>` (2 to 65 MB each; the four cubes
-   that leave the number 1 with a single colour are the hard ones, about 20 s
-   each on a laptop). `--no-factor` is required with CaDiCaL 3: its factoring
-   step introduces extension variables the core checker rejects.
-6. **Cover certificate.** The same solver refutes `negcubes.cnf` (118 bytes of
-   ASCII LRAT, `cover.lrat`): the cubes are exhaustive.
+   that leave the number 1 with a single color are the hard ones, about 20 s
+   each on a laptop). `--no-factor` is optional: the checker of Lean v4.36.0 has
+   no variable bound and checks certificates with the extension variables of
+   factoring like any other (the checker of earlier Lean versions rejected
+   them).
+6. **Cover certificate.** The same solver refutes `negcubes.cnf` (`cover.lrat`,
+   ASCII LRAT: 118 bytes with `cadical` 3.0.0, the checked-in version; 120
+   bytes with 3.0.1): the cubes are exhaustive.
 7. **Module generation.** `lratcatch-cover-stream ... --base-term
    "LRATCatcher.Schur.encodeK 4 45" --import LRATCatcher.Showcases.Schur --root
    LRATCatcher.Examples` writes `LRATCatcher/Examples/Schur4CC/{Base,Chunk1,
@@ -52,7 +56,7 @@ scale, with the same tools, in the same order.
      embedded. The streams carry no extension because in the campaigns they
      were FIFOs fed by a decompressor or a live solver; here they are plain
      files.
-   - `Cover.lean`: `coverThm : (negCubesCNF cubes).Unsat`, the 118-byte cover
+   - `Cover.lean`: `coverThm : (negCubesCNF cubes).Unsat`, the cover
      certificate embedded as a string literal.
    - `Main.lean`: `base_unsat : base.Unsat`, composed by the proved lemma
      `cover_unsat` from the eight leaf theorems and `coverThm`.
@@ -62,7 +66,7 @@ scale, with the same tools, in the same order.
 
 ## What the theorem states
 
-`Final.lean` adds encoding soundness and a checked witness colouring:
+`Final.lean` adds encoding soundness and a checked witness coloring:
 
 ```lean
 theorem schur4_upper : ¬hasKSchurFreeColoring 4 45 :=
@@ -89,10 +93,24 @@ is an ordinary proof term.
 
 ## Measured
 
-Laptop (Apple M2, 16 GB), one core, `cadical` 3.0.0, Lean 4.30.0, after `lake
+Laptop (Apple M2, 16 GB), one core, `cadical` 3.0.0, Lean v4.30.0, after `lake
 build` of the library: whole script 1 min 58 s wall (108 s CPU): solving the
 eight leaves 83 s (four leaves of 18 to 20 s, four under 2 s), checking the
 eight streams 25 s, the rest generation and elaboration.
+
+With Lean v4.36.0 and `cadical` 3.0.1, after `lake build` of the library, the
+whole script took about 81 to 85 s wall on macOS (Apple laptop) and about
+115 s on a Linux cluster node.
+
+`run.sh` rewrites the tracked files `examples/schur4cc/cover.lrat` and
+`LRATCatcher/Examples/Schur4CC/Cover.lean`. A `cadical` version other than
+3.0.0 can write a different cover certificate (3.0.1: 120 bytes instead of
+118), and then the working tree is dirty after `run.sh`. To restore the two
+files:
+
+```sh
+git checkout -- examples/schur4cc/cover.lrat LRATCatcher/Examples/Schur4CC/Cover.lean
+```
 
 ## Trying variations
 
@@ -105,6 +123,12 @@ eight streams 25 s, the rest generation and elaboration.
 - Certificates are not Lake dependencies, so a cached `.olean` would be
   replayed without re-reading them; the script therefore removes the
   example's build products before step 8, and every run re-checks the
-  streams. After re-solving a single leaf by hand, rebuild with
-  `lake env lean LRATCatcher/Examples/Schur4CC/Chunk1.lean` (`touch` does not
-  trigger a rebuild).
+  streams. After re-solving a single leaf by hand,
+  `lake lean LRATCatcher/Examples/Schur4CC/Chunk1.lean` re-checks the
+  chunk's certificates but writes no `.olean`, so a later `lake build` still
+  replays the old result. To re-check and update the build, make a content
+  change to `Chunk1.lean` (a comment will do; `touch` is not enough) and run
+  `lake build LRATCatcher.Examples.Schur4CC.Final`: Lake re-checks `Chunk1`
+  and rebuilds `Main` and `Final` only if the new `Chunk1.olean` differs from
+  the old one, which a successful re-check of the same statements does not
+  cause.
