@@ -93,6 +93,7 @@ scripts/soundness_tests.sh             # failed checks that end the Lean process
 scripts/soundness_tests.sh --selftest  # the runner reports wrong expectations as failures
 scripts/stream_fifo.sh 1               # StreamFifoTest, certificate streamed through a FIFO
 scripts/worker_exitcodes_test.sh       # exit codes of the generated worker-live.sh
+scripts/downstream_test.sh             # a temporary project that depends on this checkout
 ```
 
 `scripts/soundness_tests.sh` is a required part of the test set, not an
@@ -123,8 +124,11 @@ deleted modules in an old `.lake` directory can still be imported.
 ## Usage
 
 Two commands import a certificate as a theorem. Put the command in a module
-under `LRATCatcher/` and build it by name; `LRATCatcher/Tests/ReflectTest.lean`
-is a ready-to-copy example.
+of your package and build it by name; `LRATCatcher/Tests/ReflectTest.lean`
+is a ready-to-copy example. Inside the lrat-catcher checkout, a module under
+`LRATCatcher/` works, and the paths below are relative to the root of the
+checkout; in a project that depends on lrat-catcher, see
+[Use from a downstream project](#use-from-a-downstream-project).
 
 ```lean
 import LRATCatcher.Reflect
@@ -136,8 +140,8 @@ lrat_reflect tiny_cmd "LRATCatcher/Tests/tiny.cnf" "LRATCatcher/Tests/tiny.lrat"
 -- From a Lean-defined CNF (the verified-encoding form): no parser in the
 -- statement. Here `myCnf` is the formula the certificate refutes.
 def myCnf : Std.Sat.CNF Nat :=
-  { clauses := #[[(0, true), (1, true)], [(0, false), (1, true)],
-                 [(0, true), (1, false)], [(0, false), (1, false)]] }
+  { clauses := #[.ofLiterals [(0, true), (1, true)], .ofLiterals [(0, false), (1, true)],
+                 .ofLiterals [(0, true), (1, false)], .ofLiterals [(0, false), (1, false)]] }
 
 -- Registers `tiny_def_cmd : myCnf.Unsat`.
 lrat_reflect_cnf tiny_def_cmd (myCnf) "LRATCatcher/Tests/tiny.lrat"
@@ -268,8 +272,9 @@ world, some feed passes the verified check (`streamCheck_checkStreamCnf`,
 reader and world). The premise that is not proved: the compiled code computes
 the value of the `IO` term (compiler and runtime, with the reader's primitives
 interpreted as some state transformer on the world token). The
-layer keeps no state between evaluations. Details: the module docstring of
-`LRATCatcher/StreamImport.lean`.
+implementations of `streamAcceptsAt` and `streamAcceptsAtC` keep no state
+between evaluations: each evaluation opens the stream at `path` anew.
+Details: the module docstring of `LRATCatcher/StreamImport.lean`.
 
 *Failure.* In stream mode (`lrat_stream`, `lrat_stream_cnf`,
 `lrat_stream_cnf_compact`) a failed check is not reported as an error of the
@@ -279,8 +284,10 @@ stream), or it does not finish (a FIFO that no writer opens, or whose writer
 stops sending without closing it; an ASCII stream without line ends). No
 theorem and no `.olean` are produced, and the rest of the module is not
 elaborated. In an editor the Lean file worker ends and the message goes to
-the language server's log. After a failed `lrat_stream` the temporary
-directory of its FIFO is left behind.
+the language server's log. `lrat_stream` creates its FIFO in a new directory
+in the system temporary directory (`TMPDIR`, default `/tmp`); after a failed
+check that directory is left behind. `lrat_decide` writes its certificate to
+such a directory as well.
 
 To find the reason, run the diagnostic command on the same formula and stream
 (a file; a FIFO is consumed by each read, so feed it again):
@@ -551,7 +558,36 @@ result.
 
 ## Changes for downstream users
 
-Relative to version 0.2.x and the pre-release tag `v0.3.0-lean4.36`:
+Version 0.3.1 (tag `v0.3.1`), relative to version 0.3.0:
+
+- **`--root` for every module generator.** `lratcatch-cover-parallel` and
+  `lratcatch-stream-gen` accept `--root R`, as `lratcatch-cover-stream` does;
+  the default root `LRATCatcher.Generated` is unchanged. A project that
+  depends on lrat-catcher needs it (section
+  [Use from a downstream project](#use-from-a-downstream-project)).
+- **Checks of `--root`.** The three generators refuse a root that is not a
+  dotted Lean module name (such as `.A`, `A..B`, `A.` or `1A.B`), a repeated
+  `--root`, and a root whose first component is `LRATCatcher` when the
+  current directory has a `lakefile.toml` or `lakefile.lean` and is not the
+  lrat-catcher checkout. The checks look only at the arguments and the current
+  directory, and run before a generator reads its input files or writes or
+  deletes anything.
+- **Renumbering tool of `worker-live.sh`.** With `--compact`, the generated
+  script looks for `lratcatch-compact-renumber` in `.lake/build/bin/` of the
+  package root and then in `.lake/packages/LRATCatcher/.lake/build/bin/`, so it
+  also finds the tool when lrat-catcher is a dependency. Regenerate the
+  scripts.
+- **Documentation.** New section "Use from a downstream project"; `--root`,
+  `--seg-group` and `--chain-prev` under Tools, and `--seg-group` in the usage
+  text of `lratcatch-cover-stream`; the `lrat_reflect_cnf` example writes
+  clauses with `.ofLiterals`; the work files of `worker-live.sh` are under
+  `TMPDIR`; where `lrat_stream` and `lrat_decide` put temporary files; the
+  axioms of the S(4) = 44 example.
+- **Tests.** `scripts/downstream_test.sh` (run by `scripts/run_all_tests.sh`)
+  uses the checkout from a temporary project that depends on it.
+
+Version 0.3.0 (tag `v0.3.0`), relative to version 0.2.x and the pre-release
+tag `v0.3.0-lean4.36`:
 
 - **Lean version.** Lean v4.36.0 (version 0.2.x: v4.30.0); certificates with
   extension variables are accepted (section "Requirements").
@@ -619,7 +655,7 @@ Relative to version 0.2.x and the pre-release tag `v0.3.0-lean4.36`:
   checker ended by a signal other than HUP, INT, KILL, ALRM, TERM, XCPU; 99
   (requeue) for those six, a missing status, infrastructure failures and a
   worker stopped by INT, TERM or HUP. Work files are in a job-private
-  directory under `SCRATCH`. Regenerate the scripts.
+  directory under `TMPDIR` (default `/tmp`). Regenerate the scripts.
 - **Tests.** `scripts/soundness_tests.sh` is a required part of the test set;
   `scripts/run_all_tests.sh` runs everything (section "Build").
 
@@ -631,14 +667,42 @@ Add lrat-catcher as a dependency in your `lakefile.toml`:
 [[require]]
 name = "LRATCatcher"
 git = "https://github.com/leansolving/lrat-catcher"
-rev = "main"   # or a release tag
+rev = "v0.3.1"   # a release tag
 ```
 
 The equivalent in a Lean `lakefile.lean`:
 
 ```lean
-require LRATCatcher from git "https://github.com/leansolving/lrat-catcher" @ "main"
+require LRATCatcher from git "https://github.com/leansolving/lrat-catcher" @ "v0.3.1"
 ```
+
+### Use from a downstream project
+
+In a project that requires lrat-catcher as above:
+
+- Put the modules that use the commands in your own package (for example
+  under `MyPkg/`) and build them by name. A module named `LRATCatcher.…` is
+  looked up in the lrat-catcher package, not in yours.
+- Paths in the commands and in the arguments of the executables are relative
+  to your package root, where `lake` runs. The example files of lrat-catcher
+  are under `.lake/packages/LRATCatcher/`, for example
+  `.lake/packages/LRATCatcher/LRATCatcher/Tests/tiny.cnf`.
+- Run the executables with `lake exe`, for example
+  `lake exe lratcatch-cover-parallel …`.
+- Give the module generators (`lratcatch-cover-parallel`,
+  `lratcatch-stream-gen`, `lratcatch-cover-stream`) the option
+  `--root MyPkg.Generated`: the modules are then named
+  `MyPkg.Generated.<Name>.…` and written to `MyPkg/Generated/<Name>/`, and
+  `bash MyPkg/Generated/<Name>/build.sh` builds them from your package root.
+  For `lratcatch-cover-stream` this holds only after `driver.sh` or
+  `worker-live.sh` has built its streaming modules; its `build.sh` stops
+  otherwise. Outside the lrat-catcher checkout, in a directory with a
+  `lakefile.toml` or `lakefile.lean`, the generators refuse a root under
+  `LRATCatcher`, the default `LRATCatcher.Generated` included.
+- With `--compact`, the generated `worker-live.sh` needs the renumbering tool
+  built in the dependency: `lake build lratcatch-compact-renumber`.
+
+`scripts/downstream_test.sh` runs these steps in a temporary project.
 
 ## Showcases
 
@@ -659,8 +723,10 @@ encoding; its certificates (85 GB) are too large to ship here.
 
 ## Worked example: S(4) = 44 in a few minutes
 
-`bash examples/schur4cc/run.sh` (from the package root; needs `cadical` and
-`python3`) runs the whole cube-and-conquer pipeline on one core: the Lean
+`bash examples/schur4cc/run.sh` (run in the lrat-catcher checkout: the script
+changes to the root of the checkout that contains it, uses the executables in
+its `.lake/build/bin` and regenerates the checked-in modules; needs `cadical`
+and `python3`) runs the whole cube-and-conquer pipeline on one core: the Lean
 encoding `Schur.encodeK 4 45` is printed to DIMACS, split into eight cubes,
 each leaf is refuted by CaDiCaL, the eight certificates (about 280 MB) are
 checked as they stream from disk, the cover certificate (118 bytes as checked
@@ -670,8 +736,9 @@ in) is embedded, and the proved lemma `cover_unsat` composes everything into
 theorem S4 : schurNumber 4 44
 ```
 
-stated about colorings, with one `native_decide` axiom per leaf plus one for
-the cover. `examples/schur4cc/README.md` walks through every command and
+stated about colorings, with one `native_decide` axiom per leaf, one for the
+cover, one for the equality `cubes_eq` of the cube lists, and one for the
+lower-bound witness. `examples/schur4cc/README.md` walks through every command and
 explains what the theorem states; the generated modules are checked in under
 `LRATCatcher/Examples/Schur4CC/`.
 
@@ -679,20 +746,33 @@ explains what the theorem states; the generated modules are checked in under
 
 - `lake exe lratcatch-export base.cnf cubes.icnf outdir` splits a base formula
   and cube file into per-leaf CNFs plus a negated-cubes CNF.
-- `lake exe lratcatch-cover-parallel base.cnf cubes.icnf leafPrefix cover.lrat Name [chunkSize] [--part …]`
+- `lake exe lratcatch-cover-parallel base.cnf cubes.icnf leafPrefix cover.lrat Name [chunkSize] [--part …] [--root R]`
   emits a parallel-buildable module set for a cube-and-conquer run (see
   [Parallel cube-and-conquer](#parallel-cube-and-conquer)).
-- `lake exe lratcatch-cover-stream base.cnf cubes.icnf cover.lrat recubed.txt subicnfdir negsubdir streamdir Name [K] [--base-term T --import M] [--root R] [--rel] [--units-last] [--compact KC] [--part …]`
+- `lake exe lratcatch-cover-stream base.cnf cubes.icnf cover.lrat recubed.txt subicnfdir negsubdir streamdir Name [K] [--base-term T --import M] [--root R] [--rel] [--units-last] [--compact KC] [--seg-group G] [--part …]`
   emits a cube-and-conquer module set whose leaf certificates are *streamed*
   (`lrat_stream_cnf`, one axiom per leaf; a stream path is a file or a FIFO:
   the generated `driver.sh` feeds FIFOs from a zstd archive, the generated
   `worker-live.sh` feeds them from a live solver through a scratch file),
   with an optional second cubing level for re-cubed leaves and an optional encoder
-  term as the base (see the worked example above).
-- `lake exe lratcatch-stream-gen (chunk|derive) base.cnf cert.lrat Name chunkLines [--delete-cert]`
+  term as the base (see the worked example above). `--seg-group G` (default
+  256, at least 2): `Main` joins the cube lists of the chunk and parent
+  modules in groups of at most `G` and then joins the groups, which bounds the
+  nesting depth of these `++` expressions and of their proofs by `G` for up to
+  `G²` modules.
+- `lake exe lratcatch-stream-gen (chunk|derive) base.cnf cert.lrat Name chunkLines [--delete-cert] [--chain-prev Module snapDef] [--root R]`
   emits a chunked module set for one large certificate, or checks a
   derivation and externalizes the derived formula (see
   [Streaming import](#streaming-import-large-certificates)).
+  `--chain-prev Module snapDef` (derive mode only) states the base as the
+  formula derived by an earlier derive run, the term `externSnap` of that
+  run's last snapshot, the definition `snapDef` in the module `Module`;
+  `base.cnf` must then be the `fprime.cnf` of that run.
+- `--root R` (all three module generators above) sets the module-name root of
+  the emitted set, default `LRATCatcher.Generated`; the files are written to
+  the directory `R` with dots as slashes. A project that depends on
+  lrat-catcher passes a root in its own package (see
+  [Use from a downstream project](#use-from-a-downstream-project)).
 - `lake exe lratcatch-compact-renumber base.cnf in.lrat out.lrat K [--block B]`
   renumbers a certificate, streaming, to the positions the compacting checker
   uses (`lrat_stream_cnf_compact` / `--compact K`); `-` reads stdin or writes

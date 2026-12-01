@@ -1,4 +1,5 @@
 import LRATCatcher.Cover
+import LRATCatcher.GenRoot
 
 /-!
 # `lratcatch-cover-stream` — emit a *nested* streaming cube-and-conquer proof
@@ -108,7 +109,11 @@ to its parameters, imported from the modules `M`) instead of the parsed DIMACS t
 `base.cnf` must then be the printout of `T` (`lratcatch-gen`). The leaf checks run
 against `T`, so a mismatch cannot establish a false refutation: it may fail the check,
 or it may describe another valid deduction.
-`--root R`: module-name root of the emitted set (default `LRATCatcher.Generated`).
+`--root R`: module-name root of the emitted set (default `LRATCatcher.Generated`;
+the directory is `R` with `.` → `/`). A project that depends on lrat-catcher passes
+a root under its own package, e.g. `--root MyPkg.Generated`.
+`--seg-group G` (default 256, at least 2): `Main.lean` joins the cube lists of the
+chunk and parent modules in groups of at most `G` (see `segGroupDefault`).
 
 The final statement is `base.Unsat`, with `base` either
 `LRATCatcher.parseDimacs «base contents»` or the `--base-term`. The trust base is the
@@ -226,7 +231,7 @@ def readSubCubes (subicnfDir : String) (i : Nat) : IO (Array Cube) := do
   return cs
 
 def main (args : List String) : IO UInt32 := do
-  let usage := "usage: lratcatch-cover-stream base.cnf cubes.icnf cover.lrat recubed.txt subicnfdir negsubdir streamdir Name [K] [--part shared|LO:HI] [--rel] [--units-last] [--compact KC] [--base-term T] [--import M]... [--root R]\n  global module numbering: chunk modules 1..numChunks, then parent modules numChunks+1..\n  --rel: the top cover cert refutes base ++ negcubes (relative cover); composes via cover_unsat_rel\n  --units-last: leaf certs were solved from base-first DIMACS (cube units LAST); chunk statements stream (base ++ toCNF c) and transfer via unsat_append_comm\n  --compact KC: leaf checks compact their clause database every KC feed blocks (lrat_stream_cnf_compact); the archived certificates MUST be pre-renumbered with lratcatch-compact-renumber (same KC and block size); worker-live.sh renumbers while it feeds\n  --base-term T: Base.lean states `base := T` (a Lean CNF term, e.g. an encoder application) instead of parseDimacs of base.cnf, which must be its printout; --import M adds the imports T needs\n  --root R: module-name root of the emitted set (default LRATCatcher.Generated; directory R with dots as slashes)"
+  let usage := "usage: lratcatch-cover-stream base.cnf cubes.icnf cover.lrat recubed.txt subicnfdir negsubdir streamdir Name [K] [--part shared|LO:HI] [--rel] [--units-last] [--compact KC] [--base-term T] [--import M]... [--root R] [--seg-group G]\n  global module numbering: chunk modules 1..numChunks, then parent modules numChunks+1..\n  --rel: the top cover cert refutes base ++ negcubes (relative cover); composes via cover_unsat_rel\n  --units-last: leaf certs were solved from base-first DIMACS (cube units LAST); chunk statements stream (base ++ toCNF c) and transfer via unsat_append_comm\n  --compact KC: leaf checks compact their clause database every KC feed blocks (lrat_stream_cnf_compact); the archived certificates MUST be pre-renumbered with lratcatch-compact-renumber (same KC and block size); worker-live.sh renumbers while it feeds\n  --base-term T: Base.lean states `base := T` (a Lean CNF term, e.g. an encoder application) instead of parseDimacs of base.cnf, which must be its printout; --import M adds the imports T needs\n  --root R: module-name root of the emitted set (default LRATCatcher.Generated; directory R with dots as slashes)\n  --seg-group G: Main.lean joins the cube lists of the chunk and parent modules in groups of at most G (default 256, at least 2), which bounds the nesting depth of its ++ expressions and their proofs"
   let relMode := args.contains "--rel"
   let args := args.filter (· != "--rel")
   let unitsLast := args.contains "--units-last"
@@ -272,12 +277,12 @@ def main (args : List String) : IO UInt32 := do
   -- `LRATCatcher.Generated`); the directory is `R` with `.` → `/`.
   let (args, root) ←
     match rest.span (· != "--root") with
-    | (pre, "--root" :: r :: post) =>
-      if r.isEmpty || !r.all (fun c => c.isAlpha || c.isDigit || c == '_' || c == '.') then
-        die s!"--root '{r}' must be a dotted Lean module name"
-      else pure (pre ++ post, r)
+    | (pre, "--root" :: r :: post) => pure (pre ++ post, r)
     | (pre, []) => pure (pre, "LRATCatcher.Generated")
     | _ => die usage
+  if args.contains "--root" then die "--root is given more than once"
+  -- checked before any input file is read or anything is written (`genRootError?`)
+  if let some e ← genRootError? root then die e
   let (posArgs, part) ←
     match args.span (· != "--part") with
     | (pos, ["--part", p]) =>
@@ -643,12 +648,15 @@ def main (args : List String) : IO UInt32 := do
          "# with the same K and block size. The checker reads LRATCATCHER_STREAM_BLOCK",
          "# (default 4096); the normalized value is exported so both sides use it.",
          s!"COMPACT_K={kc}",
+         "# the renumbering tool: built in this package, or in the lrat-catcher",
+         "# dependency of a downstream package",
          "RENUMBER=\"$TOOLROOT/.lake/build/bin/lratcatch-compact-renumber\"",
+         "[ -x \"$RENUMBER\" ] || RENUMBER=\"$TOOLROOT/.lake/packages/LRATCatcher/.lake/build/bin/lratcatch-compact-renumber\"",
          "BLOCK=\"${LRATCATCHER_STREAM_BLOCK:-4096}\"",
          "case \"$BLOCK\" in ''|*[!0-9]*) BLOCK=4096 ;; esac",
          "[ \"$BLOCK\" -gt 0 ] || BLOCK=4096",
          "export LRATCATCHER_STREAM_BLOCK=\"$BLOCK\"",
-         "[ -x \"$RENUMBER\" ] || { echo \"missing $RENUMBER (lake build lratcatch-compact-renumber)\" 1>&2; exit 1; }"]
+         "[ -x \"$RENUMBER\" ] || { echo \"missing lratcatch-compact-renumber in $TOOLROOT/.lake/build/bin/ and in $TOOLROOT/.lake/packages/LRATCatcher/.lake/build/bin/ (lake build lratcatch-compact-renumber)\" 1>&2; exit 1; }"]
       | none => []
     let leafCnfLines : List String :=
       let common :=

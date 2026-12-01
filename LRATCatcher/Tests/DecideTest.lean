@@ -2,8 +2,8 @@ import LRATCatcher.Reflect
 
 /-!
   `lrat_decide`: the solver is invoked at elaboration time (the CaDiCaL
-  bundled with the Lean toolchain, or `LRATCATCHER_SOLVER`; flags `--lrat`
-  only, see `solverAndFlags`).
+  bundled with the Lean toolchain, or `LRATCATCHER_SOLVER`; flags `--lrat
+  --no-binary`, an ASCII certificate, see `solverAndFlags` and `runSolver`).
   Instance: the R(3,3) ≤ 6 encoding (instant). Native mode carries the
   per-theorem `native_decide` axiom; kernel mode standard axioms only.
 -/

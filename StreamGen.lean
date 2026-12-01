@@ -1,4 +1,5 @@
 import LRATCatcher.Stream
+import LRATCatcher.GenRoot
 
 /-!
 # `lratcatch-stream-gen` — emit a chunked (resumable) LRAT import as Lean modules
@@ -28,7 +29,12 @@ Two modes:
 
 Usage:
   lratcatch-stream-gen (chunk|derive) base.cnf cert.lrat Name chunkLines
-      [--delete-cert] [--chain-prev <FullModuleName> <snapDefName>]
+      [--delete-cert] [--chain-prev <FullModuleName> <snapDefName>] [--root R]
+
+`--root R`: module-name root of the emitted set (default `LRATCatcher.Generated`;
+the directory is `R` with `.` → `/`). A project that depends on lrat-catcher passes
+a root under its own package, e.g. `--root MyPkg.Generated`: Lake looks for every
+module named `LRATCatcher.*` in the lrat-catcher package.
 
 `--pad <v>` is refused with an error. Padding a base with a tautology on a
 fresh variable was needed for the variable bound of the LRAT checker of earlier
@@ -44,7 +50,7 @@ batch's emitted `fprime.cnf`; the generated `native_decide` re-check is the
 authority, so a term/file mismatch cannot establish a false refutation: it may
 fail the check at build time, or it may describe another valid deduction.
 
-Emits under `LRATCatcher/Generated/<Name>/`:
+Emits under `<R as a path>/<Name>/` (default `LRATCatcher/Generated/<Name>/`):
   Base.lean     — `base : CNF Nat` (the DIMACS string + parser)
   Snap<j>.lean  — boundary snapshot `snap<j>` (compact text codec)
   Chunk<j>.lean — one `native_decide` step check
@@ -99,22 +105,25 @@ def padRefused : String :=
   "must be imported without --pad."
 
 /-- Parse the optional trailing flags after the five positional arguments:
-    `--delete-cert`, `--chain-prev <FullModuleName> <snapDefName>` (in any
-    order); `--pad` is refused (`padRefused`). Returns `(deleteCert, chainPrev?)`. -/
+    `--delete-cert`, `--chain-prev <FullModuleName> <snapDefName>`, `--root R`
+    (in any order); `--pad` is refused (`padRefused`). Returns
+    `(deleteCert, chainPrev?, root?)`. -/
 partial def parseFlags :
-    List String → Bool → Option (String × String) →
-    IO (Bool × Option (String × String))
-  | [], d, c => pure (d, c)
-  | "--delete-cert" :: rest, _, c => parseFlags rest true c
-  | "--pad" :: _, _, _ => die padRefused
-  | "--chain-prev" :: m :: s :: rest, d, _ =>
+    List String → Bool → Option (String × String) → Option String →
+    IO (Bool × Option (String × String) × Option String)
+  | [], d, c, r => pure (d, c, r)
+  | "--delete-cert" :: rest, _, c, r => parseFlags rest true c r
+  | "--pad" :: _, _, _, _ => die padRefused
+  | "--chain-prev" :: m :: s :: rest, d, _, r =>
       if m.isEmpty || s.isEmpty || (m.splitOn ".").dropLast.isEmpty then
         die s!"--chain-prev expects <FullModuleName> <snapDefName>, and FullModuleName must be dotted (got '{m}' '{s}')"
-      else parseFlags rest d (some (m, s))
-  | other, _, _ => die s!"unrecognized trailing arguments: {other}"
+      else parseFlags rest d (some (m, s)) r
+  | "--root" :: _ :: _, _, _, some _ => die "--root is given more than once"
+  | "--root" :: r :: rest, d, c, none => parseFlags rest d c (some r)
+  | other, _, _, _ => die s!"unrecognized trailing arguments: {other}"
 
 def main (args : List String) : IO UInt32 := do
-  let usage := "usage: lratcatch-stream-gen (chunk|derive) base.cnf cert.lrat Name chunkLines [--delete-cert] [--chain-prev <FullModuleName> <snapDefName>]"
+  let usage := "usage: lratcatch-stream-gen (chunk|derive) base.cnf cert.lrat Name chunkLines [--delete-cert] [--chain-prev <FullModuleName> <snapDefName>] [--root R]\n  --root R: module-name root of the emitted set (default LRATCatcher.Generated; directory R with dots as slashes)"
   let (mode, baseFile, certFile, name, chunkArg, rest) ←
     match args with
     | m :: b :: c :: n :: k :: r => pure (m, b, c, n, k, r)
@@ -124,7 +133,12 @@ def main (args : List String) : IO UInt32 := do
     | "chunk" => pure false
     | "derive" => pure true
     | _ => die usage
-  let (deleteCert, chainPrev) ← parseFlags rest false none
+  let (deleteCert, chainPrev, rootArg) ← parseFlags rest false none none
+  -- `--root R`: module-name root of the emitted set (default
+  -- `LRATCatcher.Generated`); the directory is `R` with `.` → `/`.
+  let root := rootArg.getD "LRATCatcher.Generated"
+  -- checked before any input file is read or anything is written or deleted (`genRootError?`)
+  if let some e ← genRootError? root then die e
   if chainPrev.isSome && !deriveMode then
     die "--chain-prev is derive-mode only (it replaces the base term of a chained derivation)"
   let some chunkLines := chunkArg.toNat? | die "chunkLines must be a number"
@@ -141,8 +155,8 @@ def main (args : List String) : IO UInt32 := do
   | .ok warnings => for w in warnings do IO.eprintln s!"lratcatch-stream-gen: warning: {w}"
   -- The formula the certificate is checked against.
   let cnf := parseDimacs baseStr
-  let modPrefix := s!"LRATCatcher.Generated.{name}"
-  let dir := s!"LRATCatcher/Generated/{name}"
+  let modPrefix := s!"{root}.{name}"
+  let dir := s!"{root.replace "." "/"}/{name}"
   try IO.FS.createDirAll dir
   catch e => die s!"cannot create directory '{dir}': {e}"
 

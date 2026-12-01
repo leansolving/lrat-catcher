@@ -22,11 +22,14 @@
 #   5. scripts/soundness_tests.sh --selftest
 #   6. scripts/stream_fifo.sh 1        (StreamFifoTest through a FIFO)
 #   7. scripts/worker_exitcodes_test.sh
+#   8. scripts/downstream_test.sh      (a temporary project that depends on
+#                                       this checkout)
 #
 # Ends with "ALL OK", or lists the failed steps and exits 1; the logs of all
 # steps are kept in a directory whose path is printed (removed when all
 # steps pass). Each step is bounded by `timeout` (if installed): STEP_TIMEOUT
-# seconds (default 900), step 1b and soundness_tests.sh 1800.
+# seconds (default 900), step 1b, soundness_tests.sh and downstream_test.sh
+# 1800.
 #
 # Usage: scripts/run_all_tests.sh [--quick]   (from anywhere; cds to repo root)
 #   --quick  skips LeafBench (solves PHP(10,9) at elaboration time, the
@@ -97,6 +100,7 @@ step "soundness_tests.sh" 1800 scripts/soundness_tests.sh
 step "soundness_tests.sh --selftest" "$ST" scripts/soundness_tests.sh --selftest
 step "stream_fifo.sh 1" "$ST" scripts/stream_fifo.sh 1
 step "worker_exitcodes_test.sh" "$ST" scripts/worker_exitcodes_test.sh
+step "downstream_test.sh" 1800 scripts/downstream_test.sh
 
 echo "$NSTEP steps, $((SECONDS - T0))s"
 if [ -n "$FAILED" ]; then

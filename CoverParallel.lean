@@ -1,4 +1,5 @@
 import LRATCatcher.Cover
+import LRATCatcher.GenRoot
 
 /-!
 # `lratcatch-cover-parallel` — emit a parallel-buildable cube-and-conquer proof
@@ -17,6 +18,7 @@ so it yields no speedup. Separate processes do.
 
 Usage:
   lratcatch-cover-parallel base.cnf cubes.icnf leafPrefix cover.lrat Name [chunkSize]
+      [--part shared|LO:HI] [--root R]
 
 `leafPrefix` matches `lratcatch-export` / `lrat_cover_reflect`: leaf `i`'s
 certificate is `{leafPrefix}{i}.lrat` (1-based, cube order of the iCNF file).
@@ -24,7 +26,12 @@ certificate is `{leafPrefix}{i}.lrat` (1-based, cube order of the iCNF file).
 `native_decide` (amortizes Lean startup + the per-`native_decide` compile);
 chunkSize 1 maximizes parallelism, larger values trade it for less overhead.
 
-Emits under `LRATCatcher/Generated/<Name>/`:
+`--root R`: module-name root of the emitted set (default `LRATCatcher.Generated`;
+the directory is `R` with `.` → `/`). A project that depends on lrat-catcher passes
+a root under its own package, e.g. `--root MyPkg.Generated`: Lake looks for every
+module named `LRATCatcher.*` in the lrat-catcher package.
+
+Emits under `<R as a path>/<Name>/` (default `LRATCatcher/Generated/<Name>/`):
   Base.lean     — `base`, per-chunk cube lists, their concatenation `cubes`
   Chunk<j>.lean — one `native_decide` refuting all leaves of chunk j
   Cover.lean    — `native_decide` refuting the negated-cubes CNF
@@ -33,7 +40,7 @@ Emits under `LRATCatcher/Generated/<Name>/`:
                   rebuilds only failed modules, recovering a transient
                   single-module failure that would otherwise fail Main's import
 
-Build (from the package root): `bash LRATCatcher/Generated/<Name>/build.sh`
+Build (from the package root): `bash <R as a path>/<Name>/build.sh`
 (Lake auto-parallelizes across all cores; there is no `-j` flag in Lake 5.)
 
 The final statement is `(LRATCatcher.parseDimacs «base contents»).Unsat`, the same
@@ -85,7 +92,17 @@ def parsePart (s : String) : Option Part :=
     | _ => none
 
 def main (args : List String) : IO UInt32 := do
-  let usage := "usage: lratcatch-cover-parallel base.cnf cubes.icnf leafPrefix cover.lrat Name [chunkSize] [--part shared|LO:HI]"
+  let usage := "usage: lratcatch-cover-parallel base.cnf cubes.icnf leafPrefix cover.lrat Name [chunkSize] [--part shared|LO:HI] [--root R]\n  --root R: module-name root of the emitted set (default LRATCatcher.Generated; directory R with dots as slashes)"
+  -- `--root R`: module-name root of the emitted set (default
+  -- `LRATCatcher.Generated`); the directory is `R` with `.` → `/`.
+  let (args, root) ←
+    match args.span (· != "--root") with
+    | (pre, "--root" :: r :: post) => pure (pre ++ post, r)
+    | (pre, []) => pure (pre, "LRATCatcher.Generated")
+    | _ => die usage
+  if args.contains "--root" then die "--root is given more than once"
+  -- checked before any input file is read or anything is written (`genRootError?`)
+  if let some e ← genRootError? root then die e
   let (posArgs, part) ←
     match args.span (· != "--part") with
     | (pos, ["--part", p]) =>
@@ -111,8 +128,8 @@ def main (args : List String) : IO UInt32 := do
   let n := cubes.size
   if n == 0 then die "no cubes found in iCNF file"
   let numChunks := (n + chunk - 1) / chunk
-  let modPrefix := s!"LRATCatcher.Generated.{name}"
-  let dir := s!"LRATCatcher/Generated/{name}"
+  let modPrefix := s!"{root}.{name}"
+  let dir := s!"{root.replace "." "/"}/{name}"
   -- 1-based inclusive [lo, hi] global cube range of chunk j (1-based)
   let chunkRange := fun (j : Nat) => ((j - 1) * chunk + 1, min n (j * chunk))
   -- which chunk modules this invocation emits
@@ -158,7 +175,7 @@ def main (args : List String) : IO UInt32 := do
     -- stream each cert straight to the file via a Handle (no giant in-memory
     -- string and no per-cert copies — essential for 49 GB-class cert sets)
     let h ← openOut s!"{dir}/Chunk{j}.lean"
-    h.putStr s!"import LRATCatcher.Generated.{name}.Base\n\nopen Std.Sat LRATCatcher\n\nnamespace {modPrefix}\n\n"
+    h.putStr s!"import {modPrefix}.Base\n\nopen Std.Sat LRATCatcher\n\nnamespace {modPrefix}\n\n"
     h.putStr s!"set_option maxHeartbeats 0 in\n"
     h.putStr s!"theorem chunk{j}_ok : ∀ c ∈ chunkCubes{j}, (Cube.leafCNF c base).Unsat :=\n"
     h.putStr s!"  @LRATCatcher.checkLeaves_sound base chunkCubes{j}\n    ["
@@ -174,7 +191,7 @@ def main (args : List String) : IO UInt32 := do
   if emitShared then
     -- ---- Cover.lean ----
     writeOut s!"{dir}/Cover.lean" <| String.join
-      [s!"import LRATCatcher.Generated.{name}.Base\n\nopen Std.Sat LRATCatcher\n\nnamespace {modPrefix}\n\n",
+      [s!"import {modPrefix}.Base\n\nopen Std.Sat LRATCatcher\n\nnamespace {modPrefix}\n\n",
        s!"set_option maxHeartbeats 0 in\n",
        s!"theorem coverThm : (negCubesCNF cubes).Unsat :=\n",
        s!"  LRATCatcher.checkLratCnf_sound _ \"{escLean coverStr}\" (by native_decide)\n\n",
@@ -182,9 +199,9 @@ def main (args : List String) : IO UInt32 := do
 
     -- ---- Main.lean : cheap composition, no native_decide ----
     let mut mainParts : Array String :=
-      #[s!"import LRATCatcher.Generated.{name}.Base\nimport LRATCatcher.Generated.{name}.Cover\n"]
+      #[s!"import {modPrefix}.Base\nimport {modPrefix}.Cover\n"]
     for j in [1:numChunks+1] do
-      mainParts := mainParts.push s!"import LRATCatcher.Generated.{name}.Chunk{j}\n"
+      mainParts := mainParts.push s!"import {modPrefix}.Chunk{j}\n"
     mainParts := mainParts.push s!"\nopen Std.Sat LRATCatcher\n\nnamespace {modPrefix}\n\n"
     -- comp = forall_mem_append.mpr ⟨chunk1_ok, … ⟨chunk(M-1)_ok, chunkM_ok⟩…⟩,
     -- built in linear time (M-1 openers, then chunkM_ok, then M-1 closers).
