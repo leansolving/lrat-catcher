@@ -35,9 +35,9 @@ There is no Mathlib dependency.
   (about 4 to 5 times per RAT step in a standalone reproduction); certificates
   without RAT steps are not affected. The cause and the fix are in Lean core
   ([lean4 issue 16731](https://github.com/leanprover/lean4/issues/16731),
-  [pull request 16762](https://github.com/leanprover/lean4/pull/16762)): the
-  first Lean release that contains the fix removes the slowdown, with no change
-  to the checker code of this library.
+  [pull request 16762](https://github.com/leanprover/lean4/pull/16762)); a
+  later version of this library will move to a Lean release that contains the
+  fix.
 
 Certificates with extension variables, as CaDiCaL 3 produces with bounded
 variable addition ("factoring", option `--factor`), are checked like any other:
@@ -95,6 +95,15 @@ scripts/stream_fifo.sh 1               # StreamFifoTest, certificate streamed th
 scripts/worker_exitcodes_test.sh       # exit codes of the generated worker-live.sh
 scripts/downstream_test.sh             # a temporary project that depends on this checkout
 ```
+
+`timeout` (GNU coreutils; on macOS, Homebrew's `coreutils` provides it) bounds
+the steps of `run_all_tests.sh` and `downstream_test.sh`, the cases of
+`soundness_tests.sh`, and the build and the generator run of
+`worker_exitcodes_test.sh`. Without it these run unbounded, and
+`downstream_test.sh` skips its runs of `worker-live.sh` and the build that
+needs them. `stream_fifo.sh` bounds its runs without `timeout` by a watchdog of
+its own. The generated `worker-live.sh` requires `timeout`: without it, the
+first solver call fails and the worker exits 99 (requeue).
 
 `scripts/soundness_tests.sh` is a required part of the test set, not an
 optional extra. A failed stream check does not return to Lean (the process
@@ -558,6 +567,19 @@ result.
 
 ## Changes for downstream users
 
+Version 0.3.2 (tag `v0.3.2`), relative to version 0.3.1:
+
+- **Renumbering tool and `timeout`.** With `--compact`, the generated
+  `worker-live.sh` also looks for `lratcatch-compact-renumber` in the directory
+  of `lratcatch-cover-stream` when it generated the script (an absolute path
+  written into the script), so it finds the tool when lrat-catcher is required
+  with `path = ...`; regenerate the scripts. `scripts/stream_fifo.sh` runs
+  without the `timeout` command and then bounds its runs by a watchdog of its
+  own; section "Build" lists which scripts use `timeout` (the generated
+  `worker-live.sh` requires it).
+- **Documentation.** The generators' root checks under Tools; the notes on
+  RAT steps and on the `R(4,4)` example.
+
 Version 0.3.1 (tag `v0.3.1`), relative to version 0.3.0:
 
 - **`--root` for every module generator.** `lratcatch-cover-parallel` and
@@ -667,13 +689,13 @@ Add lrat-catcher as a dependency in your `lakefile.toml`:
 [[require]]
 name = "LRATCatcher"
 git = "https://github.com/leansolving/lrat-catcher"
-rev = "v0.3.1"   # a release tag
+rev = "v0.3.2"   # a release tag
 ```
 
 The equivalent in a Lean `lakefile.lean`:
 
 ```lean
-require LRATCatcher from git "https://github.com/leansolving/lrat-catcher" @ "v0.3.1"
+require LRATCatcher from git "https://github.com/leansolving/lrat-catcher" @ "v0.3.2"
 ```
 
 ### Use from a downstream project
@@ -718,8 +740,8 @@ to combinatorial questions, each with an `#print axioms`-checked theorem.
   `examples/schur4cc/` (see the next section).
 
 This repository also ships the lower-bound witness `R(4,4) > 17`. The matching
-upper bound, and hence `R(4,4) = 18`, follows by cube-and-conquer with the same
-encoding; its certificates (85 GB) are too large to ship here.
+upper bound is not part of this repository: its cube-and-conquer certificates
+(85 GB) are too large to ship.
 
 ## Worked example: S(4) = 44 in a few minutes
 
@@ -770,8 +792,10 @@ explains what the theorem states; the generated modules are checked in under
   `base.cnf` must then be the `fprime.cnf` of that run.
 - `--root R` (all three module generators above) sets the module-name root of
   the emitted set, default `LRATCatcher.Generated`; the files are written to
-  the directory `R` with dots as slashes. A project that depends on
-  lrat-catcher passes a root in its own package (see
+  the directory `R` with dots as slashes. The generators check `R` before they
+  read their input (a dotted module name; a root under `LRATCatcher` only in
+  the lrat-catcher checkout or outside a package directory). A project that
+  depends on lrat-catcher passes a root in its own package (see
   [Use from a downstream project](#use-from-a-downstream-project)).
 - `lake exe lratcatch-compact-renumber base.cnf in.lrat out.lrat K [--block B]`
   renumbers a certificate, streaming, to the positions the compacting checker

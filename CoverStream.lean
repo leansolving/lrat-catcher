@@ -640,6 +640,12 @@ def main (args : List String) : IO UInt32 := do
     let solverFlagsLine := match compactK with
       | some _ => "SOLVER_FLAGS=\"--lrat --no-binary\"   # ASCII LRAT: the renumbering tool reads ASCII only"
       | none => "SOLVER_FLAGS=\"--lrat\"               # binary LRAT is fine (feed auto-detects)"
+    -- the directory of this generator's binary: `lake exe` runs the built
+    -- executable, which sits next to `lratcatch-compact-renumber` in the
+    -- `.lake/build/bin` of the lrat-catcher package (also of one required with
+    -- `path = ...`, which is neither of the two locations relative to the
+    -- package root)
+    let genBin ← IO.FS.realPath ((← IO.appPath).parent.getD ".")
     let compactSetup : List String := match compactK with
       | some kc =>
         ["",
@@ -649,14 +655,19 @@ def main (args : List String) : IO UInt32 := do
          "# (default 4096); the normalized value is exported so both sides use it.",
          s!"COMPACT_K={kc}",
          "# the renumbering tool: built in this package, or in the lrat-catcher",
-         "# dependency of a downstream package",
+         "# dependency of a downstream package (a git require), or else in GENBIN,",
+         "# the directory of lratcatch-cover-stream when it generated this script",
+         "# (an absolute path fixed at generation time; it covers a require with",
+         "# path = ...)",
+         s!"GENBIN={shq genBin.toString}",
          "RENUMBER=\"$TOOLROOT/.lake/build/bin/lratcatch-compact-renumber\"",
          "[ -x \"$RENUMBER\" ] || RENUMBER=\"$TOOLROOT/.lake/packages/LRATCatcher/.lake/build/bin/lratcatch-compact-renumber\"",
+         "[ -x \"$RENUMBER\" ] || RENUMBER=\"$GENBIN/lratcatch-compact-renumber\"",
          "BLOCK=\"${LRATCATCHER_STREAM_BLOCK:-4096}\"",
          "case \"$BLOCK\" in ''|*[!0-9]*) BLOCK=4096 ;; esac",
          "[ \"$BLOCK\" -gt 0 ] || BLOCK=4096",
          "export LRATCATCHER_STREAM_BLOCK=\"$BLOCK\"",
-         "[ -x \"$RENUMBER\" ] || { echo \"missing lratcatch-compact-renumber in $TOOLROOT/.lake/build/bin/ and in $TOOLROOT/.lake/packages/LRATCatcher/.lake/build/bin/ (lake build lratcatch-compact-renumber)\" 1>&2; exit 1; }"]
+         "[ -x \"$RENUMBER\" ] || { echo \"missing lratcatch-compact-renumber in $TOOLROOT/.lake/build/bin/, in $TOOLROOT/.lake/packages/LRATCatcher/.lake/build/bin/ and in $GENBIN/ (the directory of lratcatch-cover-stream when it generated this script) (lake build lratcatch-compact-renumber)\" 1>&2; exit 1; }"]
       | none => []
     let leafCnfLines : List String :=
       let common :=

@@ -22,7 +22,12 @@
 #   d. runs each of the three generators with the default root (refused in
 #      a project that depends on lrat-catcher) and with the invalid roots
 #      .A, A..B, A. and 1A.B: each run must exit 1 with its message and write
-#      or delete no file.
+#      or delete no file;
+#   e. creates a second project that requires the built dependency of the
+#      first one with `path =` (no second build of the library), generates a
+#      lratcatch-cover-stream --compact 1 set there and checks that its
+#      worker-live.sh finds lratcatch-compact-renumber in the directory of
+#      the generator.
 #
 # Prints one line per step and ends with "ALL OK" (exit 0), or lists the
 # failed steps and exits 1; the temporary directory (under ${TMPDIR:-/tmp})
@@ -192,9 +197,10 @@ configure_worker () {
   lake build lratcatch-compact-renumber Downstream.Generated.Php43C.Chunk1:deps
 }
 # the lines of worker-live.sh that choose the renumbering tool, run here
+# (in the current directory, the package root of the worker)
 renumber_found () {
   local lines
-  lines=$(grep 'RENUMBER="\$TOOLROOT/' "$W")
+  lines=$(grep -E '^GENBIN=|RENUMBER="\$(TOOLROOT|GENBIN)/' "$W")
   printf '%s\n' "$lines"
   [ -n "$lines" ] || { echo "no RENUMBER lines in $W"; return 1; }
   ( TOOLROOT=$PWD; eval "$lines"; echo "RENUMBER=$RENUMBER"; [ -x "$RENUMBER" ] )
@@ -261,6 +267,39 @@ export -f refuse_roots
 export EX WORK
 step "d. generators refuse bad roots" refuse_roots
 expect_in "d. generators refuse bad roots" "ok    lratcatch-cover-stream root twice:"
+
+# ---- e. a require with path = ...: worker-live.sh finds the renumbering tool ----
+# A second project requires the dependency of the first one (already built,
+# with lratcatch-compact-renumber from step c) with `path =`. Lake builds a
+# path dependency in place, in its own .lake/build, which is neither of the
+# two locations relative to the package root that worker-live.sh tries
+# first; the generated script finds the tool in the directory of the
+# generator.
+Q=$WORK/PathDown
+mkdir -p "$Q/PathDown"
+cp "$DEP/lean-toolchain" "$Q/"
+cat > "$Q/lakefile.toml" <<EOF
+name = "PathDown"
+defaultTargets = ["PathDown"]
+
+[[require]]
+name = "LRATCatcher"
+path = "$P/$PKG"
+
+[[lean_lib]]
+name = "PathDown"
+EOF
+printf 'import LRATCatcher\n' > "$Q/PathDown.lean"
+cd "$Q" || exit 1
+W=PathDown/Generated/Php43Q/worker-live.sh
+export W
+step "e. path require: build" lake build lratcatch-compact-renumber lratcatch-cover-stream
+step "e. path require: cover-stream --compact generate" lake exe lratcatch-cover-stream \
+  "$P/$EX/base.cnf" "$P/$EX/cubes.icnf" "$P/$EX/cover.lrat" /dev/null /dev/null /dev/null \
+  "$WORK/streamsq" Php43Q 1 --compact 1 --root PathDown.Generated
+step "e. path require: worker finds the tool" renumber_found
+expect_in "e. path require: worker finds the tool" \
+  "RENUMBER=$(cd "$P/$PKG" && pwd -P)/.lake/build/bin/lratcatch-compact-renumber"
 
 echo "$NSTEP steps, $((SECONDS - T0))s"
 if [ -n "$FAILED" ]; then
