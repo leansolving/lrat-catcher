@@ -181,7 +181,7 @@ theorem runChunk_more_sound {s s' : State} {chunk : Array IntAction} {idx : Nat}
     `State.checkRat` with zero RAT groups still validates the addition (it
     checks there is no live clause containing the negated pivot), so this stays
     checker-validated — a bogus empty-hint addition still fails. Identity
-    on every other action. The core parser of Lean v4.36.0 already emits
+    on every other action. The core parser of Lean v4.37.0 already emits
     `addRat` for additions without hints, so on parser output this is the
     identity; it is kept as a safeguard for hand-built action arrays. -/
 def normalizeAction (a : IntAction) : IntAction :=

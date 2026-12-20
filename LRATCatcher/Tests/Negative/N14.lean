@@ -18,7 +18,7 @@ import LRATCatcher.StreamImport
     * `p7`: kernel mode (`lrat_reflect_cnf +kernel`), the user statement
       `tinyAx` depends on an axiom named `Lean.trustCompiler`, the name of
       a global native-evaluation axiom of earlier Lean versions (none of
-      `globalNativeAxioms` exists in Lean v4.36.0, so it is declared here);
+      `globalNativeAxioms` exists in Lean v4.37.0, so it is declared here);
       the rule is by name, also for axioms of the statement.
 
     No constant with one of the theorem names as prefix remains, except the

@@ -424,19 +424,19 @@ theorem streamLoopM_id_congr (f g : Nat → Option (Array IntAction)) (c : Nat �
         | more s' => exact ih (i + 1) _ (fun j hj => h j (Nat.le_of_succ_le hj))
 
 /-! `IO α` is `EIO IO.Error α`, which is `EST IO.Error IO.RealWorld α`, the
-  functions from a world token `Void IO.RealWorld` to `EST.Out` (`.ok a w'`
+  functions from a world token `ST.Internal.Void IO.RealWorld` to `EST.Out` (`.ok a w'`
   or `.error e w'`). The lemmas below are stated for `EST ε σ` and apply to
   `IO` terms by unfolding its instances. -/
 
 private theorem est_bind_apply {ε σ α β : Type} (x : EST ε σ α) (f : α → EST ε σ β)
-    (w : Void σ) :
+    (w : ST.Internal.Void σ) :
     (x >>= f) w = (match x w with | .ok a s => f a s | .error e s => .error e s) := rfl
 
-private theorem est_pure_apply {ε σ α : Type} (a : α) (w : Void σ) :
+private theorem est_pure_apply {ε σ α : Type} (a : α) (w : ST.Internal.Void σ) :
     (pure a : EST ε σ α) w = .ok a w := rfl
 
 private theorem est_bind_ok {ε σ α β : Type} {x : EST ε σ α} {f : α → EST ε σ β}
-    {w w' : Void σ} {b : β} (h : (x >>= f) w = .ok b w') :
+    {w w' : ST.Internal.Void σ} {b : β} (h : (x >>= f) w = .ok b w') :
     ∃ a w₁, x w = .ok a w₁ ∧ f a w₁ = .ok b w' := by
   rw [est_bind_apply] at h
   split at h
@@ -444,14 +444,14 @@ private theorem est_bind_ok {ε σ α β : Type} {x : EST ε σ α} {f : α → 
   · cases h
 
 private theorem est_tryCatch_ok {ε σ α : Type} {x : EST ε σ α} {handle : ε → EST ε σ α}
-    {w w' : Void σ} {b : α} (h : (tryCatch x handle) w = .ok b w') :
+    {w w' : ST.Internal.Void σ} {b : α} (h : (tryCatch x handle) w = .ok b w') :
     x w = .ok b w' ∨ ∃ e w₁, x w = .error e w₁ ∧ handle e w₁ = .ok b w' := by
   change (match x w with | .ok a s => EST.Out.ok a s | .error e s => handle e s) = _ at h
   split at h
   · rename_i a s hx; cases h; exact .inl hx
   · rename_i e s hx; exact .inr ⟨e, s, hx, h⟩
 
-private theorem est_pure_ok {ε σ α : Type} {a b : α} {w w' : Void σ}
+private theorem est_pure_ok {ε σ α : Type} {a b : α} {w w' : ST.Internal.Void σ}
     (h : (pure a : EST ε σ α) w = .ok b w') : a = b := by
   cases h; rfl
 
@@ -460,7 +460,7 @@ private theorem est_pure_ok {ε σ α : Type} {a b : α} {w w' : Void σ}
     of the same loop accepts on some feed (`feed j` = the block `next j`
     returned in that run). -/
 theorem streamLoopM_est {ε σ : Type} (next : Nat → EST ε σ (Option (Array IntAction)))
-    (c : Nat → State → State) : ∀ fuel i s (w w' : Void σ),
+    (c : Nat → State → State) : ∀ fuel i s (w w' : ST.Internal.Void σ),
       streamLoopM next c i fuel s w = .ok (.ok ()) w' →
       ∃ feed : Nat → Option (Array IntAction),
         Id.run (streamLoopM (m := Id) (fun j => pure (feed j)) c i fuel s) = .ok () := by
@@ -499,7 +499,7 @@ theorem streamLoopM_est {ε σ : Type} (next : Nat → EST ε σ (Option (Array 
     runs it (plain) has the value `.ok (.ok ())`, some feed passes
     `checkStreamCnf`. -/
 theorem streamLoopM_io_checkStreamCnf (cnf : CNF Nat) (r : IO (Option (Array IntAction)))
-    (fuel : Nat) (w w' : Void IO.RealWorld)
+    (fuel : Nat) (w w' : ST.Internal.Void IO.RealWorld)
     (h : streamLoopM (fun _ => r) (fun _ s => s) 0 fuel (.ofCNF cnf) w = .ok (.ok ()) w') :
     ∃ feed, checkStreamCnf cnf feed fuel = true := by
   obtain ⟨feed, hf⟩ := streamLoopM_est _ _ fuel 0 _ w w' h
@@ -507,7 +507,7 @@ theorem streamLoopM_io_checkStreamCnf (cnf : CNF Nat) (r : IO (Option (Array Int
 
 /-- `streamLoopM_io_checkStreamCnf` for the compacting loop. -/
 theorem streamLoopM_io_checkStreamCnfC (cnf : CNF Nat) (r : IO (Option (Array IntAction)))
-    (fuel k : Nat) (w w' : Void IO.RealWorld)
+    (fuel k : Nat) (w w' : ST.Internal.Void IO.RealWorld)
     (h : streamLoopM (fun _ => r) (compactEvery k) 0 fuel (.ofCNF cnf) w = .ok (.ok ()) w') :
     ∃ feed, checkStreamCnfC cnf feed fuel k = true := by
   obtain ⟨feed, hf⟩ := streamLoopM_est _ _ fuel 0 _ w w' h
@@ -535,7 +535,7 @@ def streamCheck (cnf : CNF Nat) (path : String) (fuel : Nat) (k : Option Nat)
     some world, some feed passes `checkStreamCnf`. The proof uses no property
     of `Reader.open` or `Reader.next`. -/
 theorem streamCheck_checkStreamCnf (cnf : CNF Nat) (path : String) (fuel : Nat)
-    (w w' : Void IO.RealWorld) (h : (streamCheck cnf path fuel none) w = .ok (.ok ()) w') :
+    (w w' : ST.Internal.Void IO.RealWorld) (h : (streamCheck cnf path fuel none) w = .ok (.ok ()) w') :
     ∃ feed, checkStreamCnf cnf feed fuel = true := by
   unfold streamCheck at h
   rcases est_tryCatch_ok h with hx | ⟨_, _, _, he⟩
@@ -546,7 +546,7 @@ theorem streamCheck_checkStreamCnf (cnf : CNF Nat) (path : String) (fuel : Nat)
 /-- `streamCheck_checkStreamCnf` for `streamCheck cnf path fuel (some k)`, the
     term the implementation of `streamAcceptsAtC` runs. -/
 theorem streamCheck_checkStreamCnfC (cnf : CNF Nat) (path : String) (fuel k : Nat)
-    (w w' : Void IO.RealWorld) (h : (streamCheck cnf path fuel (some k)) w = .ok (.ok ()) w') :
+    (w w' : ST.Internal.Void IO.RealWorld) (h : (streamCheck cnf path fuel (some k)) w = .ok (.ok ()) w') :
     ∃ feed, checkStreamCnfC cnf feed fuel k = true := by
   unfold streamCheck at h
   rcases est_tryCatch_ok h with hx | ⟨_, _, _, he⟩

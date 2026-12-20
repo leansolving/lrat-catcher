@@ -240,7 +240,7 @@ a handler during it. `lrat_dimacs_def` rejects all three. Positive controls:
 their definitions to one. The positive control for a pre-declared constant
 (`recCtl`) is in `Tests/Negative/N15.lean`: C output (`lean -c`, run by
 `lake build`) of a module that declares both `n._unsafe_rec` and `n` panics
-on Lean v4.36.0. -/
+on Lean v4.37.0. -/
 
 #guard (LRATCatcher.parseDimacs "p cnf 1 1\n1 0\n").clauses.size == 1
 example : InitSupport.initCtl = LRATCatcher.parseDimacs "p cnf 1 1\n1 0\n" := rfl
