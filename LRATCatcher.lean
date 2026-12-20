@@ -1,6 +1,8 @@
 import LRATCatcher.Basic
 import LRATCatcher.Kernel
+import LRATCatcher.Rup
 import LRATCatcher.Reflect
+import LRATCatcher.RupCmd
 import LRATCatcher.Cover
 import LRATCatcher.Stream
 import LRATCatcher.StreamImport

@@ -50,7 +50,7 @@ esac
 MODULES="ReflectTest CoverTest KernelTest DecideTest LeafBench SchurTest RamseyTest
   ValidateTest StreamTest StreamCmdTest TwoStreamTest PresolveTest
   StreamChainPadTest RatTest SnapshotEdgeTest FactorTest StreamAcceptsTest
-  StreamAuditTest NumeralInstanceTest StatementFidelityTest CommandValidateTest
+  StreamAuditTest NumeralInstanceTest StatementFidelityTest CommandValidateTest RupTest
   EscapeTest StreamCheckCmdTest"
 
 LOGD=$(mktemp -d "${TMPDIR:-/tmp}/run_all_tests.XXXXXX") || exit 1

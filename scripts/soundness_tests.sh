@@ -1,8 +1,10 @@
 #!/bin/bash
 # Soundness regression tests for the stream commands, the statement check
 # of the commands (N13), their axiom check (N14) and the `_unsafe_rec` cases
-# that cannot be compiled to C on Lean v4.36.0 (N15, not buildable by
-# `lake build`): each case is a Lean
+# that cannot be compiled to C on Lean v4.37.0 (N15, not buildable by
+# `lake build`), and the negative controls of the RUP-only kernel checker
+# `+rup` (N16) and the kernel-mode commands under `-Ddebug.skipKernelTC=true`
+# (N17): each case is a Lean
 # file under LRATCatcher/Tests/Negative/ (not part of the default build
 # target), run by ONE lean process at a time. The G cases run the module
 # generators on malformed DIMACS and iCNF input (validation before anything
@@ -57,7 +59,9 @@ found () { grep -q -F -- "$1" "$CUR_DIR/out" "$CUR_DIR/err"; }
 # directory) and TMPDIR (a subdirectory `tmp`). CASE_TIMEOUT (seconds,
 # default 600) bounds the process. The environment of the caller is passed
 # on (set LRATCATCHER_STREAM_BLOCK in front of the call for a case that
-# needs it). Further checks may follow; finish_case ends the case.
+# needs it). CASE_LEAN_ARGS (default empty, split at spaces) are extra
+# arguments of the lean process, such as `-Dopt=value`. Further checks may
+# follow; finish_case ends the case.
 run_case_open () {
   local name=$1 mode=$2 rc_exp=$3 marker=$4 file=$5
   shift 5
@@ -65,13 +69,14 @@ run_case_open () {
   CUR_BAD=no
   CUR_DIR="$OUTD/$name.$mode"
   mkdir -p "$CUR_DIR/tmp"
-  local olean="$CUR_DIR/olean" rc to=()
+  local olean="$CUR_DIR/olean" rc to=() la=()
   [ "$HAVE_TIMEOUT" = yes ] && to=(timeout "${CASE_TIMEOUT:-600}")
+  [ -n "${CASE_LEAN_ARGS:-}" ] && read -r -a la <<< "$CASE_LEAN_ARGS"
   case $mode in
     env) NEGTEST_TMP="$CUR_DIR" TMPDIR="$CUR_DIR/tmp" ${to[@]+"${to[@]}"} \
-           lake env lean -o "$olean" "$file" > "$CUR_DIR/out" 2> "$CUR_DIR/err"; rc=$? ;;
+           lake env lean ${la[@]+"${la[@]}"} -o "$olean" "$file" > "$CUR_DIR/out" 2> "$CUR_DIR/err"; rc=$? ;;
     lake) NEGTEST_TMP="$CUR_DIR" TMPDIR="$CUR_DIR/tmp" ${to[@]+"${to[@]}"} \
-           lake lean "$file" -- -o "$olean" > "$CUR_DIR/out" 2> "$CUR_DIR/err"; rc=$? ;;
+           lake lean "$file" -- ${la[@]+"${la[@]}"} -o "$olean" > "$CUR_DIR/out" 2> "$CUR_DIR/err"; rc=$? ;;
     *) fail "unknown mode $mode"; return ;;
   esac
   [ "$rc" -eq "$rc_exp" ] || fail "exit code $rc, expected $rc_exp"
@@ -155,7 +160,7 @@ summary () {
   echo "ALL OK"
 }
 
-if ! lake build LRATCatcher.StreamImport LRATCatcher.Tests.TestSupport > "$OUTD/build.out" 2>&1; then
+if ! lake build LRATCatcher.StreamImport LRATCatcher.RupCmd LRATCatcher.Tests.TestSupport > "$OUTD/build.out" 2>&1; then
   cat "$OUTD/build.out"; exit 1
 fi
 
@@ -321,8 +326,47 @@ for m in env lake; do
   # N15: a constant `n._unsafe_rec` declared next to `n`: the positive control
   # evaluates to the replacement; lrat_assert_unsat rejects a base with one.
   # Not in a test module: C output (`lean -c`, run by `lake build`) of such a
-  # module panics on Lean v4.36.0; neither mode here emits C
+  # module panics on Lean v4.37.0; neither mode here emits C
   run_case N15 $m 0 yes $NEG/N15.lean "N15_CHECKED"
+  # N16: negative controls of the RUP-only kernel checker (`+rup`): a forged
+  # certificate, a formula with a clause dropped (file and term mode; an
+  # unknown hint in the renumbering), a clause altered (the emitter's RUP
+  # check), a term that differs from the DIMACS file given with it (rejected
+  # by the kernel: input check and start index), a changed statement (file
+  # mode; term mode: a section variable, a macro on the generated theorem),
+  # RAT steps, chunk size 0, a private twin of an auxiliary name, the option
+  # debug.skipKernelTC (+rup and +kernel); each command fails and its
+  # constants are absent; no Lean PANIC
+  SKIPMSG="the option \`debug.skipKernelTC\` is set: with it the kernel adds declarations without checking them, so kernel mode does not run"
+  run_case N16 $m 1 yes $NEG/N16.lean \
+    "N16.lean:47:0: error: lrat_reflect +rup: step 3 of the certificate is not a RUP step for this formula" \
+    "N16.lean:50:0: error: lrat_reflect +rup: step 7 of the certificate uses the hint 4" \
+    "N16.lean:53:0: error: lrat_reflect +rup: step 5 of the certificate is not a RUP step for this formula" \
+    "N16.lean:60:0: error: lrat_reflect_cnf +rup: step 7 of the certificate uses the hint 4" \
+    "N16.lean:73:0: error: (kernel) application type mismatch" \
+    "LRATCatcher.Rup.inputM fakeTerm.tree 0 (LRATCatcher.Rup.litLists fakeN16) = true" \
+    "N16.lean:81:0: error: (kernel) application type mismatch" \
+    "LRATCatcher.Rup.stepsM fakeLen.tree (LRATCatcher.Rup.litLists fakeLenN16).length fakeLen.steps = true" \
+    "lrat_reflect: the elaborated statement of 'driftFile' differs from the one the command intended" \
+    "lrat_reflect +rup: the certificate has a RAT step (clause id 5); the +rup checker accepts RUP steps only. Use \`lrat_reflect +kernel\`" \
+    "lrat_reflect_cnf +rup: the certificate has a RAT step (clause id 5); the +rup checker accepts RUP steps only. Use \`lrat_reflect_cnf +kernel\`" \
+    "N16.lean:94:0: error: lrat_reflect +rup: the chunk size must be positive (got 0)" \
+    "N16.lean:96:0: error: lrat_reflect_cnf +rup: the chunk size must be positive (got 0)" \
+    "N16.lean:102:0: error: lrat_reflect_cnf: the elaborated statement of 'sectTerm' differs from the one the command intended" \
+    "N16.lean:110:0: error: lrat_reflect_cnf: the elaborated statement of 'macroTerm' differs from the one the command intended" \
+    "N16.lean:115:0: error: lrat_reflect +rup: the auxiliary constant \`q16.tree\` cannot be added: a private declaration \`q16.tree\` has already been declared" \
+    "N16.lean:118:0: error: lrat_reflect_cnf +rup: $SKIPMSG" \
+    "N16.lean:122:0: error: lrat_reflect_cnf: $SKIPMSG" \
+    "!PANIC" \
+    "N16_ABSENT_CHECKED"
+  # N17: the kernel-mode commands (+rup, +kernel term and file mode) with
+  # -Ddebug.skipKernelTC=true on the command line, on a satisfiable formula:
+  # each command fails and its constants are absent
+  CASE_LEAN_ARGS=-Ddebug.skipKernelTC=true run_case N17 $m 1 yes $NEG/N17.lean \
+    "N17.lean:29:0: error: lrat_reflect_cnf +rup: $SKIPMSG" \
+    "N17.lean:31:0: error: lrat_reflect_cnf: $SKIPMSG" \
+    "N17.lean:33:0: error: lrat_reflect: $SKIPMSG" \
+    "N17_ABSENT_CHECKED"
 done
 
 summary

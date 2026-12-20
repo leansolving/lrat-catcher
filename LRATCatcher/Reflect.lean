@@ -142,6 +142,12 @@ private def quoteLiterals : List (Std.Sat.Literal Nat) → Term
 private instance : Quote (CNF.Clause Nat) where
   quote c := Syntax.mkCApp ``Std.Sat.CNF.Clause.ofLiterals #[quoteLiterals c.literals]
 
+/-- `Std.Sat.CNF.mk «clauses of cnf»` as a term: the formula literal of the
+    kernel-mode statements (`lrat_reflect +kernel`, `lrat_reflect +rup`),
+    which elaborates to the formula of `cnfLiteralUnsatType cnf`. -/
+def cnfLiteralTerm (cnf : CNF Nat) : Term :=
+  Syntax.mkCApp ``Std.Sat.CNF.mk #[quote cnf.clauses]
+
 /-! ## Statement check
 
 A command builds its theorem as syntax and elaborates it at the use site,
@@ -202,7 +208,7 @@ def isNativeAxiom (ax : Name) : Bool :=
 /-- The global axioms of native evaluation in earlier Lean versions
     (`Lean.ofReduceBool` and `Lean.ofReduceNat`, the axioms behind
     `Lean.reduceBool` and `Lean.reduceNat` and so behind `native_decide`
-    before the per-declaration auxiliary axioms, and `Lean.trustCompiler`). None of them exists in Lean v4.36.0; kernel mode
+    before the per-declaration auxiliary axioms, and `Lean.trustCompiler`). None of them exists in Lean v4.37.0; kernel mode
     rejects them by name (`elabTheoremGuarded`), also as axioms of the
     constants of a user statement. -/
 def globalNativeAxioms : List Name :=
@@ -278,7 +284,7 @@ def hasNativeAxiomType (env : Kernel.Environment) (a : Name) : Bool :=
 
 /-- The ways in which compiled code (native evaluation) runs other code for
     the constant `n` than its definition, or exports it, following the code
-    generator of Lean v4.36.0 (`Lean.Compiler.LCNF.toDecl`, `getDeclInfo?`,
+    generator of Lean v4.37.0 (`Lean.Compiler.LCNF.toDecl`, `getDeclInfo?`,
     `shouldGenerateCode`, the `csimp` step of `toLCNF`): the attributes
     `implemented_by`, `extern`, `export`, `init` and `builtin_init` (the value
     is the result of an initializer), a `csimp` rule from or to `n`, and a
@@ -320,11 +326,24 @@ def newDeclNames (n : Ident) : CommandElabM (List Name) := do
     else ns ++ n.getId
   return [base, mkPrivateName env base].filter (!env.contains ·)
 
+/-- Fail if the option `debug.skipKernelTC` is set in the options in effect
+    (a `set_option … in` before the command, a `set_option` earlier in the
+    file, or `-Ddebug.skipKernelTC=true` on the command line). With it,
+    `addDecl` adds declarations without the kernel's type check, so a
+    kernel-mode check (`decide +kernel`, the lemmas of `+rup`) would accept
+    a false proposition. -/
+def checkKernelTC (cmdName : String) : CommandElabM Unit := do
+  if debug.skipKernelTC.get (← getOptions) then
+    throwError "{cmdName}: the option `debug.skipKernelTC` is set: with it the kernel adds \
+      declarations without checking them, so kernel mode does not run; the theorem was not added"
+
 /-- `elabTheoremGuarded cmdName n expected? kernel cmd`: elaborate `cmd`, a
     command that declares the theorem `n`, then check the declaration that the
     kernel accepted (`Environment.checked`, which waits for asynchronous
     elaboration of the proof):
 
+    * with `kernel = true`, before `cmd`: the option `debug.skipKernelTC` is
+      not set in the options in effect (`checkKernelTC`);
     * `n` was added, as a theorem;
     * with `expected? = some e`: its type is `e` (`Expr` equality `==`, see
       `elabTheoremChecked`);
@@ -352,7 +371,10 @@ def newDeclNames (n : Ident) : CommandElabM (List Name) := do
     (so "no native evaluation" holds for a user statement only up to what
     its constants carry: an axiom of native evaluation under a name without
     a `_native` component and outside `globalNativeAxioms` is allowed
-    there).
+    there). With `kernel = true`, `debug.skipKernelTC` set inside `cmd` (a
+    macro in scope that wraps the generated command or its tactic in
+    `set_option debug.skipKernelTC true in`) is not seen: the declarations of
+    `cmd` are then not checked by the kernel.
 
     Boundary (README, section "Trust base"): the checks cover what the
     context of use can do by ordinary means (instances, notation,
@@ -369,6 +391,7 @@ def newDeclNames (n : Ident) : CommandElabM (List Name) := do
     re-run the evaluation). -/
 def elabTheoremGuarded (cmdName : String) (n : Ident) (expected? : Option Expr)
     (kernel : Bool) (cmd : Syntax) : CommandElabM Unit := do
+  if kernel then checkKernelTC cmdName
   let s ← get
   let env := s.env
   let restore : CommandElabM Unit := restoreCommandState s
