@@ -126,4 +126,14 @@ lrat_reflect_cnf +rup tiny_list_rup
     [[(0, true), (1, true)], [(0, false), (1, true)], [(0, true), (1, false)],
      [(0, false), (1, false)]].length == 4) = true)
 
+/-! `name.refute` is the public plain-form result (README, `+rup` section):
+    in the list form its statement is about `L` itself. -/
+example : ¬ ∃ a : Nat → Bool,
+    ∀ c ∈ [[(0, true), (1, true)], [(0, false), (1, true)], [(0, true), (1, false)],
+      [(0, false), (1, false)]], ∃ l ∈ c, a l.1 = l.2 := tiny_list_rup.refute
+
+/-- info: 'LRATCatcher.Tests.tiny_list_rup.refute' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms tiny_list_rup.refute
+
 end LRATCatcher.Tests

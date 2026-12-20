@@ -45,6 +45,8 @@ import LRATCatcher.Rup
   `cnf_unsat_of`) and `litLists cnfTerm` otherwise (`name.unsat` by
   `unsat_of_literals`), and in file mode the literal lists `[l₁, …]` of the
   formula `CNF.mk #[ofLiterals l₁, …]` (`name.unsat` by `cnf_unsat_of`).
+  `name.refute` is a public result of the command: its name and this form
+  of its statement are kept in later versions (README, `+rup` section).
   Before anything is added, each
   of these names must be new, also as a private name
   (`checkNotAlreadyDeclared`). The theorem `name` is `name.unsat`, added
@@ -272,9 +274,12 @@ private def rupEmit (cmdName : String) (n : Ident) (cnfT : Term) (br : Bridge)
     addKernelCheck inpN
       (mkApp2 (mkConst ``and) (mkApp3 (mkConst ``inputM) treeE (mkRawNatLit 0) clsE) lenEqE)
   catch ex =>
-    -- `of_decide_eq_true (Eq.refl true)` is rejected with this error iff the
-    -- kernel evaluated the check to `false`; other kernel errors (numeral
-    -- size, deep recursion, interruption) are passed on unchanged
+    -- `of_decide_eq_true (Eq.refl true)` is rejected with this error when the
+    -- check does not reduce to `true` in the kernel: when it evaluates to
+    -- `false` (the likely cause named in the message), and also when its
+    -- reduction gets stuck (for example behind an opaque constant); other
+    -- kernel errors (numeral size, deep recursion, interruption) are passed
+    -- on unchanged
     let some file := br.cnfFile? | throw ex
     unless (← ex.toMessageData.toString).startsWith "(kernel) application type mismatch" do
       throw ex

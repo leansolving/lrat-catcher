@@ -25,12 +25,21 @@ There is no Mathlib dependency.
   (`lrat_decide`, `lrat_stream`; for example `DecideTest`, `LeafBench`,
   `StreamCmdTest`). By default these use the
   [CaDiCaL](https://github.com/arminbiere/cadical) binary that ships with the
-  Lean toolchain (the one `bv_decide` uses), so nothing needs installing. The
-  bundled CaDiCaL is version 3.0.1 in Lean v4.37.0 (2.1.2 in Lean v4.36.0). Set
-  `LRATCATCHER_SOLVER` to the path of another solver binary to use it instead.
-  The worked example `examples/schur4cc/run.sh` calls a system `cadical` 3.x.
-  Every other command, including the showcase tests, replays an existing
-  `.lrat` file and needs no solver.
+  Lean toolchain (the one `bv_decide` uses), so for these commands nothing
+  needs installing. The bundled CaDiCaL is version 3.0.1 in Lean v4.37.0
+  (2.1.2 in Lean v4.36.0). Set `LRATCATCHER_SOLVER` to the path of another
+  solver binary to use it instead. Every other command, including the
+  showcase tests, replays an existing `.lrat` file and needs no solver.
+- **A system `cadical` on `PATH`**, needed by `scripts/stream_fifo.sh`.
+  Without it the script exits with code 1 and the message
+  `stream_fifo.sh: cadical not found in PATH`. `scripts/run_all_tests.sh`
+  runs it as the step `stream_fifo.sh 1`, also with `--quick`, so without a
+  system `cadical` that step fails and the run ends with exit code 1 and
+  without `ALL OK`. A system `cadical` is also called by the generated
+  `worker-live.sh` of `lratcatch-cover-stream` (the line `SOLVER="cadical"`
+  of its configuration) and by the worked example `examples/schur4cc/run.sh`
+  (`cadical` 3.x). `scripts/downstream_test.sh` uses `cadical` on `PATH` if
+  there is one and the CaDiCaL of the Lean toolchain otherwise.
 - **RAT steps on Lean v4.36.0 and v4.37.0.** In native mode, the core LRAT
   checker of Lean v4.36.0 (its sources are unchanged in v4.37.0) checks a RAT
   step several times more slowly than the one of v4.30.0
@@ -68,6 +77,9 @@ process at a time, by
 scripts/run_all_tests.sh           # prints one line per step, ends with ALL OK
 scripts/run_all_tests.sh --quick   # the same without LeafBench
 ```
+
+Both forms need a system `cadical` on `PATH` for the step
+`stream_fifo.sh 1` (section "Requirements").
 
 It runs `lake build`, then the test modules
 
@@ -135,12 +147,14 @@ acceptance" of `LRATCatcher/StreamImport.lean`).
 (`LeafBench` solves PHP(10,9) and takes ~10 s); the others replay shipped
 certificates. `StreamFifoTest` reads its certificate from the FIFO
 `.lake/stream-test/cert.fifo` and fails without it by design;
-`scripts/stream_fifo.sh` creates the FIFO and starts `cadical` writing into it.
+`scripts/stream_fifo.sh` creates the FIFO and starts the system `cadical`
+writing into it.
 Time bounds of the scripts, in seconds: `STEP_TIMEOUT` (default 900) for each
 step of `scripts/run_all_tests.sh` (1800 for `soundness_tests.sh`),
 `CASE_TIMEOUT` (default 600) for each case of `scripts/soundness_tests.sh`,
 both applied when `timeout` is installed, and `CHECK_TIMEOUT` (default 300)
-for the checker of `scripts/stream_fifo.sh`, which needs `timeout`.
+for the checker of `scripts/stream_fifo.sh`, applied with `timeout` or,
+without it, by the script's own watchdog.
 Before a release, build and run the tests from a fresh clone: `.olean` files of
 deleted modules in an old `.lake` directory can still be imported.
 
@@ -224,8 +238,10 @@ The syntax is `lrat_reflect +rup name "f.cnf" "f.lrat" [chunk]` and
   the `Expr` built from the file content, as for the other commands whose
   statement is determined by a file (see Trust base).
 - **Statement, term mode.** `name : cnfTerm.Unsat` for the user's term, as
-  with `lrat_reflect_cnf +kernel`. The term may be any closed `CNF Nat` term,
-  for example `phpCnf 4`. The DIMACS file is not part of the statement: the
+  with `lrat_reflect_cnf +kernel`. The term must be a closed `CNF Nat` term
+  whose clauses the kernel can compute, for example `phpCnf 4`. For a term
+  whose reduction gets stuck, for example behind an opaque constant, the
+  input check fails. The DIMACS file is not part of the statement: the
   clause table is computed from it, and the table is compared with the term
   in the kernel, slot by slot (`name.inp`, below). If the elaborated term is
   literally of the form `CNF.mk (List.map CNF.Clause.ofLiterals L).toArray`,
@@ -236,14 +252,22 @@ The syntax is `lrat_reflect +rup name "f.cnf" "f.lrat" [chunk]` and
   `i` of the file must have the same set of literals, and the file must have
   as many clauses as the term. Literal order and repeated literals are not
   compared. With a file that differs from the term in this sense, the command
-  fails with the error ``lrat_reflect_cnf +rup: the clauses of the term, as
-  sets of literals slot by slot, do not agree with the clauses of "f.cnf" (or
-  their number differs): the kernel check of `name.inp` failed``. The
+  fails. If the certificate fits the file, the failure is in the input check,
+  and its error is ``lrat_reflect_cnf +rup: the clauses of the term, as sets
+  of literals slot by slot, do not agree with the clauses of "f.cnf" (or
+  their number differs): the kernel check of `name.inp` failed``. This
+  message is given for every rejection of `name.inp` as an application type
+  mismatch, so it names the likely cause: a term whose reduction gets stuck
+  in the kernel is reported the same way. If the certificate does not fit the
+  file, the command fails earlier, while the certificate is prepared, with
+  another error (for example a hint that is not an earlier clause id). The
   statement of the final theorem is compared with the statement of
   `name.unsat` (below), which was checked by the kernel.
 - **Chunks.** The certificate is renumbered (input clauses keep slots
   `0 … m-1`, the added clauses follow in order), its deletions are dropped,
-  and each hint is annotated with the atom it sets. This preparation is not
+  and each hint up to the first one that gives a conflict is annotated with
+  the atom it sets. The conflicting hint gets the annotation 0, and the hints
+  after it in the same step are dropped. This preparation is not
   trusted: the final theorem holds for whatever table, steps and annotations
   are supplied (`unsat_of_input`). The steps are checked in chunks of `chunk`
   steps, default 250, each chunk a separate kernel-checked theorem. A chunk
@@ -256,12 +280,10 @@ The syntax is `lrat_reflect +rup name "f.cnf" "f.lrat" [chunk]` and
   `name.inp : (inputM name.tree 0 cls && cls.length == m) = true` (`m` the
   number of clauses of the file), `name.s<i>` (the steps of chunk `i`, from
   `i = 0`), `name.ok<i> : stepsM name.tree k_i name.s<i> = true`,
-  `name.steps` (the chunks appended), `name.refute` (by `unsat_of_input`) and
-  `name.unsat`, the statement. Here `cls` is the literal lists of the formula
-  in file mode, and in term mode `L` for a term of the list form above and
-  `litLists cnfTerm` for any other term. Each constant is checked by the
-  kernel when it is added, before the next one, with `debug.skipKernelTC` set
-  to false. Each of these names
+  `name.steps` (the chunks appended), `name.refute` (by `unsat_of_input`, a
+  public result with the list `cls` described below) and `name.unsat`, the
+  statement. Each constant is checked by the kernel when it is added, before
+  the next one, with `debug.skipKernelTC` set to false. Each of these names
   must be new, also as a private name, before anything is added. The theorem
   `name` is then added with the proof `name.unsat` and passes the statement
   and axiom checks of kernel mode (see Trust base). On a thrown error none of
@@ -299,6 +321,35 @@ file mode, and of term mode for a term of the list form, is obtained by
 (`litLists f` is the list of the literal lists of the clauses of `f`). The
 chunk theorems are composed by `stepsM_append_of`.
 
+Besides the theorem `name`, a run gives the public result `name.refute`,
+whose name and statement form are kept in later versions of the library:
+
+```lean
+name.refute : ¬ ∃ a : Nat → Bool, ∀ c ∈ cls, ∃ l ∈ c, a l.1 = l.2
+```
+
+In file mode `cls` is the list of the literal lists of the file's clauses
+(pairs `(v, b)`, atom `v` is DIMACS variable `v + 1`). In term mode `cls` is
+`L` for a term that is literally
+`CNF.mk (List.map CNF.Clause.ofLiterals L).toArray`, and `litLists cnfTerm`
+for any other term. The list form is recognized by the shape of the
+elaborated term only: a term of another shape, a constant whose definition
+has the list form included, gets the `litLists` form, and a downstream
+theorem that expects the plain statement about `L` then in general does not
+typecheck. A project whose formula is a Lean function with values in
+`List (List (Nat × Bool))`, and whose own satisfiability predicate is
+`∃ a, ∀ c ∈ F, ∃ l ∈ c, a l.1 = l.2`, passes its formula in the list form
+and closes its statement with `name.refute`:
+
+```lean
+lrat_reflect_cnf +rup k
+  (Std.Sat.CNF.mk (List.map Std.Sat.CNF.Clause.ofLiterals (gen data)).toArray)
+  "k.cnf" "k.lrat"
+
+theorem gen_unsat : ¬ ∃ a : Nat → Bool, ∀ c ∈ gen data, ∃ l ∈ c, a l.1 = l.2 :=
+  k.refute
+```
+
 In term mode, state the formula at the command in the list form, for
 example `(CNF.mk (List.map CNF.Clause.ofLiterals (clauses 9)).toArray)` with
 a function `clauses` that returns the literal lists, rather than through a
@@ -322,12 +373,18 @@ Mathlib, a second instance with 754 variables and 6,052 clauses, whose
 certificate has 19,964 additions, was checked with chunks of 1,000 in 97 s at
 a peak of 5.85 GB (one run; the Mathlib import alone accounts for about
 2.6 GB). The cost of `+rup` grows with the largest variable: the two masks
-of a clause have one bit per atom up to its largest atom, so the size of `name.tree` and the kernel's work per hint grow with
-(number of clauses) × (largest variable). In the kernel, `2 ^ v` is evaluated
-only up to `v = 2 ^ 24 = 16,777,216` (atom `v` is DIMACS variable `v + 1`).
+of a clause have one bit per atom up to its largest atom. So the size of
+`name.tree` grows with (number of clauses) × (largest variable), and the
+kernel's work per hint grows with the width of the masks (up to the largest
+variable) plus a lookup in the table along one path, whose depth is
+logarithmic in the number of slots. The largest atom is bounded as well. On
+Lean v4.37.0 in the default configuration, `2 ^ 16777216` was evaluated in
+the kernel and `2 ^ 16777217` was refused, so atoms up to
+`v = 2 ^ 24 = 16,777,216` are possible (atom `v` is DIMACS variable `v + 1`).
 For a formula with a larger atom the command fails with the kernel error "the
 kernel refused to evaluate `Nat.pow` because the result would exceed the
-maximum numeral size".
+maximum numeral size". The message names the environment variable
+`LEAN_NAT_MAX_SIZE`; its effect on the bound was not tested.
 
 ## Parallel cube-and-conquer
 
@@ -557,8 +614,11 @@ complete worked example.
   `lrat_reflect_cnf +rup` this holds only up to what the constants of the
   user's statement carry (an axiom of theirs is allowed, also one of native
   evaluation under a name the check does not know). Kernel mode is slower
-  than native mode, and with `+kernel` and in the file mode of `+rup` the CNF
-  is embedded as a literal term (clauses as `CNF.Clause.ofLiterals [...]`). The checker
+  than native mode. In file mode (`lrat_reflect +kernel`,
+  `lrat_decide +kernel`, `lrat_reflect +rup`) the CNF is embedded as a
+  literal term (clauses as `CNF.Clause.ofLiterals [...]`). In term mode
+  (`lrat_reflect_cnf +kernel`, `lrat_reflect_cnf +rup`) the statement
+  contains the user's term. The checker
   of `+kernel` (`LRATCatcher.checkKernel`, full RAT) has its own soundness
   proof against the CNF lemmas of Lean core. It is designed after the native
   checker; agreement is tested, not proved, and it accepts some certificates
@@ -582,10 +642,11 @@ in` before the command, a `set_option` earlier in the file, or
 `theorem` command generated by `lrat_reflect +kernel`, `lrat_reflect_cnf
 +kernel` or `lrat_decide +kernel` so that it sets the option inside it is not
 detected, and the declarations of that command are then not checked by the
-kernel. `+rup` is not affected: its auxiliary lemmas are added and checked
-outside user syntax with the option forced off, and the statement of the
-final theorem is compared with the statement of the kernel-checked
-`name.unsat`.
+kernel. With `+rup`, the same macro can switch off the kernel check of the
+final theorem `name`, whose proof is then not checked. The proposition is
+still established: `name.unsat` is added and checked by the kernel outside
+user syntax with the option forced off, and the type of `name` is compared
+with the type of `name.unsat`. Not protected is the value of `name` itself.
 
 Commands whose statement is determined by a file or by numbers (`lrat_reflect`
 in all three modes, `lrat_decide` in both modes, `lrat_cover_reflect`,
