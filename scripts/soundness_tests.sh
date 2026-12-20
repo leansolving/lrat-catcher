@@ -332,7 +332,8 @@ for m in env lake; do
   # certificate, a formula with a clause dropped (file and term mode; an
   # unknown hint in the renumbering), a clause altered (the emitter's RUP
   # check), a term that differs from the DIMACS file given with it (rejected
-  # by the kernel: input check and start index), a changed statement (file
+  # by the kernel in the input check `name.inp`: a constant and a list term,
+  # a clause replaced and one dropped), a changed statement (file
   # mode; term mode: a section variable, a macro on the generated theorem),
   # RAT steps, chunk size 0, a private twin of an auxiliary name, the option
   # debug.skipKernelTC (+rup and +kernel); each command fails and its
@@ -343,10 +344,10 @@ for m in env lake; do
     "N16.lean:50:0: error: lrat_reflect +rup: step 7 of the certificate uses the hint 4" \
     "N16.lean:53:0: error: lrat_reflect +rup: step 5 of the certificate is not a RUP step for this formula" \
     "N16.lean:60:0: error: lrat_reflect_cnf +rup: step 7 of the certificate uses the hint 4" \
-    "N16.lean:73:0: error: (kernel) application type mismatch" \
-    "LRATCatcher.Rup.inputM fakeTerm.tree 0 (LRATCatcher.Rup.litLists fakeN16) = true" \
-    "N16.lean:81:0: error: (kernel) application type mismatch" \
-    "LRATCatcher.Rup.stepsM fakeLen.tree (LRATCatcher.Rup.litLists fakeLenN16).length fakeLen.steps = true" \
+    "N16.lean:73:0: error: lrat_reflect_cnf +rup: the clauses of the term, as sets of literals slot by slot, do not agree with the clauses of \"LRATCatcher/Tests/tiny.cnf\" (or their number differs): the kernel check of \`fakeTerm.inp\` failed" \
+    "N16.lean:81:0: error: lrat_reflect_cnf +rup: the clauses of the term, as sets of literals slot by slot, do not agree with the clauses of \"LRATCatcher/Tests/tiny.cnf\" (or their number differs): the kernel check of \`fakeLen.inp\` failed" \
+    "N16.lean:126:0: error: lrat_reflect_cnf +rup: the clauses of the term, as sets of literals slot by slot, do not agree with the clauses of \"LRATCatcher/Tests/tiny.cnf\" (or their number differs): the kernel check of \`fakeList.inp\` failed" \
+    "!application type mismatch" \
     "lrat_reflect: the elaborated statement of 'driftFile' differs from the one the command intended" \
     "lrat_reflect +rup: the certificate has a RAT step (clause id 5); the +rup checker accepts RUP steps only. Use \`lrat_reflect +kernel\`" \
     "lrat_reflect_cnf +rup: the certificate has a RAT step (clause id 5); the +rup checker accepts RUP steps only. Use \`lrat_reflect_cnf +kernel\`" \

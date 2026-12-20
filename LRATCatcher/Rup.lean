@@ -16,7 +16,8 @@ import Std.Sat.CNF
 
   The steps can be checked in chunks, each a separate kernel-checked theorem
   about `stepsM`, composed by `stepsM_append_of`. The end results are
-  `unsat_of_parts` (about a list of literal lists), `cnf_unsat_of` (its
+  `unsat_of_parts` (about a list of literal lists; `unsat_of_input` is the
+  form the commands use), `cnf_unsat_of` (its
   `CNF.mk (cls.map ofLiterals).toArray` form) and `unsat_of_literals`
   (about an arbitrary `f : CNF Nat`, through `litLists f`).
 -/
@@ -310,6 +311,19 @@ theorem unsat_of_parts {cls : List (List (Nat × Bool))} {t : MTree}
     (fun s hs c hc => inputM_sound cls 0 hin ha s (Nat.zero_le _) (by omega) c hc) hst
   obtain ⟨v, hv⟩ := hdb e he (0, 0) hget
   simp at hv
+
+/-- `unsat_of_parts` with the input check and the number `m` of input
+    clauses in one hypothesis, so that the steps and the bound on `e` state
+    the start index as `m` (the commands' `name.inp`: one kernel evaluation
+    of `cls` for both facts). -/
+theorem unsat_of_input {cls : List (List (Nat × Bool))} {t : MTree}
+    {steps : List (List (Nat × Nat))} {m e : Nat}
+    (hin : (inputM t 0 cls && cls.length == m) = true) (hst : stepsM t m steps = true)
+    (he : e < m + steps.length) (hget : t.get e = some (0, 0)) :
+    ¬ ∃ a : Nat → Bool, ∀ c ∈ cls, ∃ l ∈ c, a l.1 = l.2 := by
+  simp only [Bool.and_eq_true, beq_iff_eq] at hin
+  obtain ⟨h1, rfl⟩ := hin
+  exact unsat_of_parts h1 hst he hget
 
 theorem checkM_sound {cls : List (List (Nat × Bool))} {t : MTree}
     {steps : List (List (Nat × Nat))} {e : Nat} (h : checkM cls t steps e = true) :

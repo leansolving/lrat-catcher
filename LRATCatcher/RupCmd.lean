@@ -13,10 +13,14 @@ import LRATCatcher.Rup
     for example `gen 9`), as `lrat_reflect_cnf +kernel` does. The emitter
     does not evaluate the user's term: the clause table is computed from the
     DIMACS file. The kernel compares the table with the term itself
-    (`inputM t 0 (litLists cnfTerm)`): slot by slot, the literal sets of the
-    term's clauses with those of the file, which must have as many clauses
-    as the term; literal order and repeated literals are not compared. A
-    file that differs from the term in this sense makes the command fail.
+    (`inputM t 0 (litLists cnfTerm)`, or `inputM t 0 L` if the term is
+    `CNF.mk (List.map CNF.Clause.ofLiterals L).toArray`): slot by slot, the
+    literal sets of the term's clauses with those of the file, which must
+    have as many clauses as the term; literal order and repeated literals
+    are not compared. A file that differs from the term in this sense makes
+    the command fail with the error "lrat_reflect_cnf +rup: the clauses of
+    the term, as sets of literals slot by slot, do not agree with the
+    clauses of "f.cnf" (or their number differs): …".
 
   Both run the checker of `LRATCatcher/Rup.lean` in the kernel: the
   certificate is renumbered (input clauses keep slots `0 … m-1`, the added
@@ -30,14 +34,18 @@ import LRATCatcher.Rup
 
   Auxiliary constants added under `name` (each checked by the kernel when
   it is added, before the next one, with `debug.skipKernelTC` set to
-  false): `name.tree` (the clause table, `MTree`), `name.s<i>` (the steps
-  of chunk `i`, `i = 0, 1, …`), `name.ok<i> : stepsM name.tree k_i name.s<i>
-  = true`, `name.steps` (the chunks appended), `name.inp : inputM name.tree
-  0 cls = true`, `name.refute : ¬ ∃ a, ∀ c ∈ cls, ∃ l ∈ c, a l.1 = l.2` (by
-  `unsat_of_parts`) and `name.unsat`, the statement. Here `cls` is
-  `litLists cnfTerm` in term mode (`name.unsat` by `unsat_of_literals`) and
-  the literal lists `[l₁, …]` of the formula `CNF.mk #[ofLiterals l₁, …]` in
-  file mode (`name.unsat` by `cnf_unsat_of`). Before anything is added, each
+  false), in this order: `name.tree` (the clause table, `MTree`),
+  `name.inp : (inputM name.tree 0 cls && cls.length == m) = true` (`m` the
+  number of clauses of the file), `name.s<i>` (the steps of chunk `i`,
+  `i = 0, 1, …`), `name.ok<i> : stepsM name.tree k_i name.s<i> = true`,
+  `name.steps` (the chunks appended), `name.refute : ¬ ∃ a, ∀ c ∈ cls,
+  ∃ l ∈ c, a l.1 = l.2` (by `unsat_of_input`) and `name.unsat`, the
+  statement. Here `cls` is, in term mode, `L` if the term is
+  `CNF.mk (List.map CNF.Clause.ofLiterals L).toArray` (`name.unsat` by
+  `cnf_unsat_of`) and `litLists cnfTerm` otherwise (`name.unsat` by
+  `unsat_of_literals`), and in file mode the literal lists `[l₁, …]` of the
+  formula `CNF.mk #[ofLiterals l₁, …]` (`name.unsat` by `cnf_unsat_of`).
+  Before anything is added, each
   of these names must be new, also as a private name
   (`checkNotAlreadyDeclared`). The theorem `name` is `name.unsat`, added
   through `elabTheoremGuarded` in kernel mode: its type must be the type of
@@ -208,6 +216,9 @@ private structure Bridge where
   unsatT : Expr
   /-- the proof of `unsatT` from a proof of `¬ ∃ a, ∀ c ∈ clsE, …` -/
   unsatV : Expr → Expr
+  /-- term mode: the DIMACS file, named in the error when the kernel
+      rejects `name.inp` (the term's clauses differ from the file's) -/
+  cnfFile? : Option String := none
 
 /-- The emitter. `input` are the clauses of the formula as literal lists
     (computed outside the kernel), `cnfT` the syntax of the statement's
@@ -249,6 +260,27 @@ private def rupEmit (cmdName : String) (n : Ident) (cnfT : Term) (br : Bridge)
   let stepsT := listT stepT
   let treeE := mkConst (base ++ `tree)
   addDef (base ++ `tree) (mkConst ``MTree) (braunE masks)
+  -- input check against the formula of the statement, before the chunks: the
+  -- input slots and the number of input clauses in one kernel check, so that
+  -- the kernel evaluates `clsE` once (`unsat_of_input`)
+  let clsE := br.clsE
+  let inpN := base ++ `inp
+  let lenEqE := mkApp4 (mkConst ``BEq.beq [.zero]) natT
+    (mkApp2 (mkConst ``instBEqOfDecidableEq [.zero]) natT (mkConst ``instDecidableEqNat))
+    (mkApp2 (mkConst ``List.length [.zero]) (listT litT) clsE) (mkRawNatLit m)
+  try
+    addKernelCheck inpN
+      (mkApp2 (mkConst ``and) (mkApp3 (mkConst ``inputM) treeE (mkRawNatLit 0) clsE) lenEqE)
+  catch ex =>
+    -- `of_decide_eq_true (Eq.refl true)` is rejected with this error iff the
+    -- kernel evaluated the check to `false`; other kernel errors (numeral
+    -- size, deep recursion, interruption) are passed on unchanged
+    let some file := br.cnfFile? | throw ex
+    unless (← ex.toMessageData.toString).startsWith "(kernel) application type mismatch" do
+      throw ex
+    throwError "{cmdName} +rup: the clauses of the term, as sets of literals slot by slot, \
+      do not agree with the clauses of \"{file}\" (or their number differs): the kernel \
+      check of `{inpN}` failed"
   -- chunks: `name.s<i>` and `name.ok<i> : stepsM name.tree k_i name.s<i> = true`
   let mut chunkInfo : Array (Name × Nat) := #[]
   let mut k := m
@@ -271,9 +303,6 @@ private def rupEmit (cmdName : String) (n : Ident) (cnfT : Term) (br : Bridge)
     suf := suf.set! i (appE (mkConst chunkInfo[i]!.1) suf[i + 1]!)
   let stepsN := base ++ `steps
   addDef stepsN stepsT suf[0]!
-  -- input check against the formula of the statement
-  let clsE := br.clsE
-  addKernelCheck (base ++ `inp) (mkApp3 (mkConst ``inputM) treeE (mkRawNatLit 0) clsE)
   -- composition of the chunk theorems by `stepsM_append_of`
   let okE (i : Nat) := mkConst (base ++ Name.mkSimple s!"ok{i}")
   let mut pfE := okE (nC - 1)
@@ -286,16 +315,17 @@ private def rupEmit (cmdName : String) (n : Ident) (cnfT : Term) (br : Bridge)
         mkApp2 (mkConst ``Eq.refl [1]) natT (mkRawNatLit k')]
   let hget := mkApp2 (mkConst ``Eq.refl [1]) (mkApp (mkConst ``Option [.zero]) pairT)
     (mkApp2 (mkConst ``Option.some [.zero]) pairT (pairE 0 0))
-  let lenE (ty l : Expr) := mkApp2 (mkConst ``List.length [.zero]) ty l
   let addE := mkApp4 (mkConst ``HAdd.hAdd [.zero, .zero, .zero]) natT natT natT
     (mkApp2 (mkConst ``instHAdd [.zero]) natT (mkConst ``instAddNat))
+  -- `e < m + name.steps.length`: the literal `m`, no evaluation of `clsE`
   let he := mkApp3 (mkConst ``Nat.le_of_ble_eq_true) (mkRawNatLit (e + 1))
-    (mkApp2 addE (lenE (listT litT) clsE) (lenE stepT (mkConst stepsN)))
+    (mkApp2 addE (mkRawNatLit m)
+      (mkApp2 (mkConst ``List.length [.zero]) stepT (mkConst stepsN)))
     (mkApp2 (mkConst ``Eq.refl [1]) boolT (mkConst ``Bool.true))
-  let refuteV := mkAppN (mkConst ``unsat_of_parts)
-    #[clsE, treeE, mkConst stepsN, mkRawNatLit e, mkConst (base ++ `inp), pfE, he, hget]
+  let refuteV := mkAppN (mkConst ``unsat_of_input)
+    #[clsE, treeE, mkConst stepsN, mkRawNatLit m, mkRawNatLit e, mkConst inpN, pfE, he, hget]
   -- `¬ ∃ a, ∀ c ∈ clsE, ∃ l ∈ c, a l.1 = l.2` (the conclusion of
-  -- `unsat_of_parts`, instantiated; no definitional unfolding here)
+  -- `unsat_of_input`, instantiated; no definitional unfolding here)
   let refuteT ← liftTermElabM (inferType refuteV)
   let refuteN := base ++ `refute
   addThm refuteN refuteT refuteV
@@ -334,12 +364,31 @@ private def fileBridge (cnf : CNF Nat) : Bridge :=
     listE litT (c.literals.map fun (v, b) => litE v b))
   { clsE, unsatT := cnfLiteralUnsatType cnf, unsatV := mkApp2 (mkConst ``cnf_unsat_of) clsE }
 
-/-- Term mode: the statement's formula is the user's term `F`; the kernel
-    compares the table with `litLists F` (evaluating `F`) and
-    `unsat_of_literals` gives `F.Unsat`. -/
-private def termBridge (cnfE : Expr) : Bridge :=
-  let clsE := mkApp (mkConst ``litLists) cnfE
-  { clsE, unsatT := cnfUnsatType cnfE, unsatV := mkApp2 (mkConst ``unsat_of_literals) cnfE }
+/-- Term mode: the statement's formula is the user's term `F`. If `F` is
+    syntactically `CNF.mk (List.map CNF.Clause.ofLiterals L).toArray` (as
+    elaborated, nothing unfolded), the kernel compares the table with `L`
+    (evaluating `L`) and `cnf_unsat_of` gives `F.Unsat`; this spares the
+    kernel the evaluation of `ofLiterals` and `Clause.literals` for every
+    clause. Otherwise the kernel compares the table with `litLists F`
+    (evaluating `F`) and `unsat_of_literals` gives `F.Unsat`. Either way the
+    proof of `name.unsat` is checked against `cnfUnsatType F` by the kernel,
+    so the choice is not trusted. -/
+private def termBridge (cnfE : Expr) (cnfFile : String) : Bridge :=
+  match ofLiteralsList? cnfE with
+  | some L =>
+    { clsE := L, unsatT := cnfUnsatType cnfE, unsatV := mkApp2 (mkConst ``cnf_unsat_of) L,
+      cnfFile? := some cnfFile }
+  | none =>
+    { clsE := mkApp (mkConst ``litLists) cnfE, unsatT := cnfUnsatType cnfE,
+      unsatV := mkApp2 (mkConst ``unsat_of_literals) cnfE, cnfFile? := some cnfFile }
+where
+  /-- `L` if `e` is `CNF.mk (List.toArray (List.map CNF.Clause.ofLiterals L))`. -/
+  ofLiteralsList? (e : Expr) : Option Expr := do
+    let (``Std.Sat.CNF.mk, #[_, arr]) := e.consumeMData.getAppFnArgs | none
+    let (``List.toArray, #[_, mp]) := arr.consumeMData.getAppFnArgs | none
+    let (``List.map, #[_, _, f, L]) := mp.consumeMData.getAppFnArgs | none
+    let (``Std.Sat.CNF.Clause.ofLiterals, #[_]) := f.consumeMData.getAppFnArgs | none
+    return L
 
 /-- The chunk size of an invocation (default 250); 0 is an error. -/
 private def chunkOf (cmdName : String) (c? : Option (TSyntax `num)) : CommandElabM Nat := do
@@ -375,7 +424,7 @@ elab "lrat_reflect " "+" noWs &"rup" ppSpace n:ident ppSpace cnfFile:str ppSpace
     `chunk` steps (default 250). The clause table is computed from the
     DIMACS file `f.cnf` (the rendering of the term the certificate was made
     for); the file is not part of the statement: the kernel compares the
-    table with the term (`inputM t 0 (litLists cnfTerm)`), slot by slot the
+    table with the term (`name.inp`, see `Rup.termBridge`), slot by slot the
     literal sets of the term's clauses with those of the file (the same
     number of clauses; literal order and repeated literals are not
     compared), so a file whose clauses differ from the term's in this sense
@@ -391,7 +440,7 @@ elab "lrat_reflect_cnf " "+" noWs &"rup" ppSpace n:ident ppSpace "(" cnfTerm:ter
     let cnfE ← Rup.elabCnfTerm "lrat_reflect_cnf" cnfTerm
     -- the statement is the user's term; the final theorem's type is compared
     -- with `cnfUnsatType cnfE`, the type of the kernel-checked `name.unsat`
-    Rup.rupEmit "lrat_reflect_cnf" n cnfTerm (Rup.termBridge cnfE)
+    Rup.rupEmit "lrat_reflect_cnf" n cnfTerm (Rup.termBridge cnfE cnfFile.getString)
       (cnf.clauses.toList.map (·.literals)) proof chunk
 
 end LRATCatcher

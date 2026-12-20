@@ -103,7 +103,27 @@ lrat_reflect_cnf +rup php54_gen7 (phpCnf 4) "LRATCatcher/Tests/php54.cnf"
 
 #check (php54_gen7.tree : LRATCatcher.Rup.MTree)
 #check (php54_gen7.ok6 : LRATCatcher.Rup.stepsM php54_gen7.tree 87 php54_gen7.s6 = true)
-#check (php54_gen7.inp : LRATCatcher.Rup.inputM php54_gen7.tree 0
-  (LRATCatcher.Rup.litLists (phpCnf 4)) = true)
+#check (php54_gen7.inp : (LRATCatcher.Rup.inputM php54_gen7.tree 0
+  (LRATCatcher.Rup.litLists (phpCnf 4)) &&
+    (LRATCatcher.Rup.litLists (phpCnf 4)).length == 45) = true)
+
+/-! ## Term mode, a term `CNF.mk (List.map ofLiterals L).toArray`: the kernel
+    compares the table with `L` itself -/
+
+lrat_reflect_cnf +rup tiny_list_rup
+  (Std.Sat.CNF.mk (List.map Std.Sat.CNF.Clause.ofLiterals
+    [[(0, true), (1, true)], [(0, false), (1, true)], [(0, true), (1, false)],
+     [(0, false), (1, false)]]).toArray)
+  "LRATCatcher/Tests/tiny.cnf" "LRATCatcher/Tests/tiny.lrat"
+
+/-- info: 'LRATCatcher.Tests.tiny_list_rup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms tiny_list_rup
+
+#check (tiny_list_rup.inp : (LRATCatcher.Rup.inputM tiny_list_rup.tree 0
+  [[(0, true), (1, true)], [(0, false), (1, true)], [(0, true), (1, false)],
+   [(0, false), (1, false)]] &&
+    [[(0, true), (1, true)], [(0, false), (1, true)], [(0, true), (1, false)],
+     [(0, false), (1, false)]].length == 4) = true)
 
 end LRATCatcher.Tests

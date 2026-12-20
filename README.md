@@ -1,7 +1,7 @@
 # lrat-catcher
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
-[![Lean 4](https://img.shields.io/badge/Lean-v4.36.0-blue.svg)](https://lean-lang.org/)
+[![Lean 4](https://img.shields.io/badge/Lean-v4.37.0-blue.svg)](https://lean-lang.org/)
 
 Import SAT solver certificates into Lean 4 as theorems, by reflection.
 
@@ -18,20 +18,22 @@ There is no Mathlib dependency.
 
 ## Requirements
 
-- **Lean 4**, version pinned by `lean-toolchain` (currently `v4.36.0`).
+- **Lean 4**, version pinned by `lean-toolchain` (currently `v4.37.0`).
   Install [`elan`](https://github.com/leanprover/elan); `lake` fetches the
   toolchain on first build.
 - **A SAT solver**, needed by the commands that run the solver at build time
   (`lrat_decide`, `lrat_stream`; for example `DecideTest`, `LeafBench`,
   `StreamCmdTest`). By default these use the
   [CaDiCaL](https://github.com/arminbiere/cadical) binary that ships with the
-  Lean toolchain (the one `bv_decide` uses), so nothing needs installing. Set
+  Lean toolchain (the one `bv_decide` uses), so nothing needs installing. The
+  bundled CaDiCaL is version 3.0.1 in Lean v4.37.0 (2.1.2 in Lean v4.36.0). Set
   `LRATCATCHER_SOLVER` to the path of another solver binary to use it instead.
   The worked example `examples/schur4cc/run.sh` calls a system `cadical` 3.x.
   Every other command, including the showcase tests, replays an existing
   `.lrat` file and needs no solver.
-- **RAT steps on Lean v4.36.0.** In native mode, the core LRAT checker of Lean
-  v4.36.0 checks a RAT step several times more slowly than the one of v4.30.0
+- **RAT steps on Lean v4.36.0 and v4.37.0.** In native mode, the core LRAT
+  checker of Lean v4.36.0 (its sources are unchanged in v4.37.0) checks a RAT
+  step several times more slowly than the one of v4.30.0
   (about 4 to 5 times per RAT step in a standalone reproduction); certificates
   without RAT steps are not affected. The cause and the fix are in Lean core
   ([lean4 issue 16731](https://github.com/leanprover/lean4/issues/16731),
@@ -41,14 +43,15 @@ There is no Mathlib dependency.
 
 Certificates with extension variables, as CaDiCaL 3 produces with bounded
 variable addition ("factoring", option `--factor`), are checked like any other:
-the LRAT checker of Lean v4.36.0 has no variable bound (the checker of earlier
-Lean versions had one and rejected them). `--no-factor` is therefore optional
-and not passed: `lrat_decide` calls the solver with `--lrat --no-binary` (an
-ASCII certificate), `lrat_stream` with `--lrat` only (the solver's default
-format; the stream reader detects ASCII or binary from the first byte). The
-bundled CaDiCaL (2.x) does not factor, and CaDiCaL 3.0.1 factors only when
-`--factor` is given. `LRATCatcher/Tests/FactorTest.lean` imports a certificate
-with extension variables.
+the LRAT checker of Lean v4.36.0 and v4.37.0 has no variable bound (the checker
+of earlier Lean versions had one and rejected them). `--no-factor` is therefore
+optional and not passed: `lrat_decide` calls the solver with `--lrat
+--no-binary` (an ASCII certificate), `lrat_stream` with `--lrat` only (the
+solver's default format; the stream reader detects ASCII or binary from the
+first byte). CaDiCaL 2.1.2 does not factor, and CaDiCaL 3.0.1, the version
+bundled with Lean v4.37.0, factors only when `--factor` is given.
+`LRATCatcher/Tests/FactorTest.lean` imports a certificate with extension
+variables.
 
 ## Build
 
@@ -73,7 +76,7 @@ ReflectTest CoverTest KernelTest DecideTest LeafBench SchurTest RamseyTest
 ValidateTest StreamTest StreamCmdTest TwoStreamTest PresolveTest
 StreamChainPadTest RatTest SnapshotEdgeTest FactorTest StreamAcceptsTest
 StreamAuditTest NumeralInstanceTest StatementFidelityTest CommandValidateTest
-EscapeTest StreamCheckCmdTest
+RupTest EscapeTest StreamCheckCmdTest
 ```
 
 and the root-level `StreamCnfTest.lean`, each with `lake lean FILE` (elaborated
@@ -95,6 +98,17 @@ scripts/stream_fifo.sh 1               # StreamFifoTest, certificate streamed th
 scripts/worker_exitcodes_test.sh       # exit codes of the generated worker-live.sh
 scripts/downstream_test.sh             # a temporary project that depends on this checkout
 ```
+
+`run_all_tests.sh` has 32 steps (31 with `--quick`) and prints their number
+before `ALL OK`. `soundness_tests.sh` prints `64 cases`: 8 cases of the module
+generators and 28 cases in each of its two modes (`lake env lean` and `lake
+lean`). Among them are the negative controls of `+rup`
+(`Tests/Negative/N16.lean`: forged and mismatched inputs, including constants
+and a term `CNF.mk (List.map CNF.Clause.ofLiterals L).toArray` that differ
+from their DIMACS file, RAT steps, chunk size 0, a
+changed statement, `debug.skipKernelTC` set before a command) and
+the kernel-mode commands under `-Ddebug.skipKernelTC=true` on the command line
+(`Tests/Negative/N17.lean`).
 
 `timeout` (GNU coreutils; on macOS, Homebrew's `coreutils` provides it) bounds
 the steps of `run_all_tests.sh` and `downstream_test.sh`, the cases of
@@ -178,8 +192,142 @@ Further commands, with worked examples under `LRATCatcher/Tests/`:
 
 `lrat_reflect`, `lrat_reflect_cnf` and `lrat_decide` have a `+kernel`
 variant, for example `lrat_decide +kernel name "f.cnf"` (see Trust base).
-Certificate paths are relative to the directory where `lake` runs, which is
-the package root.
+`lrat_reflect` and `lrat_reflect_cnf` also have a `+rup` variant (next
+subsection). Certificate paths are relative to the directory where `lake`
+runs, which is the package root.
+
+### Kernel mode for RUP certificates (`+rup`)
+
+With `lrat_reflect +rup` and `lrat_reflect_cnf +rup`, a certificate without
+RAT steps is checked in the Lean kernel alone, as with `+kernel`, by a second
+checker (`LRATCatcher/Rup.lean`, commands in `LRATCatcher/RupCmd.lean`) that
+needs far less memory on large certificates (measurements below). Two
+examples from `LRATCatcher/Tests/RupTest.lean`, where `phpCnf` is defined:
+
+```lean
+import LRATCatcher.RupCmd
+
+-- File mode, chunks of 5 steps. Registers `php54_file` with the statement
+-- that `lrat_reflect +kernel` gives for the same file.
+lrat_reflect +rup php54_file "LRATCatcher/Tests/php54.cnf" "LRATCatcher/Tests/php54.lrat" 5
+
+-- Term mode, one chunk of up to 1000 steps. Registers `php54_gen : (phpCnf 4).Unsat`.
+lrat_reflect_cnf +rup php54_gen (phpCnf 4) "LRATCatcher/Tests/php54.cnf"
+  "LRATCatcher/Tests/php54.lrat" 1000
+```
+
+The syntax is `lrat_reflect +rup name "f.cnf" "f.lrat" [chunk]` and
+`lrat_reflect_cnf +rup name (cnfTerm) "f.cnf" "f.lrat" [chunk]`.
+
+- **Statement, file mode.** `name : «cnf as a literal term».Unsat`, the same
+  statement as `lrat_reflect +kernel` on the same file. It is compared with
+  the `Expr` built from the file content, as for the other commands whose
+  statement is determined by a file (see Trust base).
+- **Statement, term mode.** `name : cnfTerm.Unsat` for the user's term, as
+  with `lrat_reflect_cnf +kernel`. The term may be any closed `CNF Nat` term,
+  for example `phpCnf 4`. The DIMACS file is not part of the statement: the
+  clause table is computed from it, and the table is compared with the term
+  in the kernel, slot by slot (`name.inp`, below). If the elaborated term is
+  literally of the form `CNF.mk (List.map CNF.Clause.ofLiterals L).toArray`,
+  the list `L` is compared with the table, and the statement is obtained by
+  `cnf_unsat_of`. Any other term is compared through `litLists cnfTerm`, and
+  the statement is obtained by `unsat_of_literals`. The match is syntactic:
+  nothing is unfolded outside the kernel. Clause `i` of the term and clause
+  `i` of the file must have the same set of literals, and the file must have
+  as many clauses as the term. Literal order and repeated literals are not
+  compared. With a file that differs from the term in this sense, the command
+  fails with the error ``lrat_reflect_cnf +rup: the clauses of the term, as
+  sets of literals slot by slot, do not agree with the clauses of "f.cnf" (or
+  their number differs): the kernel check of `name.inp` failed``. The
+  statement of the final theorem is compared with the statement of
+  `name.unsat` (below), which was checked by the kernel.
+- **Chunks.** The certificate is renumbered (input clauses keep slots
+  `0 … m-1`, the added clauses follow in order), its deletions are dropped,
+  and each hint is annotated with the atom it sets. This preparation is not
+  trusted: the final theorem holds for whatever table, steps and annotations
+  are supplied (`unsat_of_input`). The steps are checked in chunks of `chunk`
+  steps, default 250, each chunk a separate kernel-checked theorem. A chunk
+  size of 0 is an error.
+- **RUP steps only.** A RAT step before the first empty clause is an error.
+  Use `+kernel` for such certificates. Actions after the first empty clause
+  are ignored, as in `+kernel`.
+- **Auxiliary constants.** A run adds, under `name` and in this order:
+  `name.tree` (the clause table),
+  `name.inp : (inputM name.tree 0 cls && cls.length == m) = true` (`m` the
+  number of clauses of the file), `name.s<i>` (the steps of chunk `i`, from
+  `i = 0`), `name.ok<i> : stepsM name.tree k_i name.s<i> = true`,
+  `name.steps` (the chunks appended), `name.refute` (by `unsat_of_input`) and
+  `name.unsat`, the statement. Here `cls` is the literal lists of the formula
+  in file mode, and in term mode `L` for a term of the list form above and
+  `litLists cnfTerm` for any other term. Each constant is checked by the
+  kernel when it is added, before the next one, with `debug.skipKernelTC` set
+  to false. Each of these names
+  must be new, also as a private name, before anything is added. The theorem
+  `name` is then added with the proof `name.unsat` and passes the statement
+  and axiom checks of kernel mode (see Trust base). On a thrown error none of
+  these constants remains. An error that is only logged (a warning of the
+  DIMACS validation under `warningAsError`) does not undo the command.
+
+For downstream use, the lemmas behind the final step are public, in the
+namespace `LRATCatcher.Rup` (`CNF` is `Std.Sat.CNF`):
+
+```lean
+theorem unsat_of_input {cls : List (List (Nat × Bool))} {t : MTree}
+    {steps : List (List (Nat × Nat))} {m e : Nat}
+    (hin : (inputM t 0 cls && cls.length == m) = true) (hst : stepsM t m steps = true)
+    (he : e < m + steps.length) (hget : t.get e = some (0, 0)) :
+    ¬ ∃ a : Nat → Bool, ∀ c ∈ cls, ∃ l ∈ c, a l.1 = l.2
+
+theorem unsat_of_parts {cls : List (List (Nat × Bool))} {t : MTree}
+    {steps : List (List (Nat × Nat))} {e : Nat}
+    (hin : inputM t 0 cls = true) (hst : stepsM t cls.length steps = true)
+    (he : e < cls.length + steps.length) (hget : t.get e = some (0, 0)) :
+    ¬ ∃ a : Nat → Bool, ∀ c ∈ cls, ∃ l ∈ c, a l.1 = l.2
+
+theorem cnf_unsat_of {cls : List (List (Nat × Bool))}
+    (h : ¬ ∃ a : Nat → Bool, ∀ c ∈ cls, ∃ l ∈ c, a l.1 = l.2) :
+    (CNF.mk (cls.map CNF.Clause.ofLiterals).toArray).Unsat
+
+theorem unsat_of_literals {f : CNF Nat}
+    (h : ¬ ∃ a : Nat → Bool, ∀ c ∈ litLists f, ∃ l ∈ c, a l.1 = l.2) : f.Unsat
+```
+
+`unsat_of_input` is `unsat_of_parts` with the input check and the number `m`
+of input clauses in one hypothesis, the form `name.inp` has. The statement of
+file mode, and of term mode for a term of the list form, is obtained by
+`cnf_unsat_of`. For any other term it is obtained by `unsat_of_literals`
+(`litLists f` is the list of the literal lists of the clauses of `f`). The
+chunk theorems are composed by `stepsM_append_of`.
+
+In term mode, state the formula at the command in the list form, for
+example `(CNF.mk (List.map CNF.Clause.ofLiterals (clauses 9)).toArray)` with
+a function `clauses` that returns the literal lists, rather than through a
+constant of type `CNF Nat` (`tiny_list_rup` in `RupTest.lean` is an example
+of the list form). For a constant, the clauses are read back in the
+kernel through `CNF.Clause.literals`. On a generated formula with 1,231
+variables and 4,604 clauses (certificate checked in 2 chunks of 1,000, no
+Mathlib, load average about 3), the list form took 12.3 s at a peak of
+3.31 GB, and the same formula behind a constant of type `CNF Nat` took 20.9 s
+at a peak of 6.34 GB.
+
+*Measured limits.* On one instance with 853 variables and 2,213 clauses,
+whose certificate has 1,249 additions, checking with `lrat_reflect +kernel`
+needed 3.45 GB of memory for the first 25 additions, 5.18 GB for 50 and
+9.85 GB for 100, that is 68 to 94 MB for each further addition. At this rate
+the whole certificate is out of reach on a machine with 32 GB. With
+`lrat_reflect +rup` and chunks of 250, the whole certificate was checked in
+about 9 s at a peak of 1.74 GB, on an Apple machine at a load average of
+about 4 (15 s at a load average of 10). In a project that also imports
+Mathlib, a second instance with 754 variables and 6,052 clauses, whose
+certificate has 19,964 additions, was checked with chunks of 1,000 in 97 s at
+a peak of 5.85 GB (one run; the Mathlib import alone accounts for about
+2.6 GB). The cost of `+rup` grows with the largest variable: the two masks
+of a clause have one bit per atom up to its largest atom, so the size of `name.tree` and the kernel's work per hint grow with
+(number of clauses) × (largest variable). In the kernel, `2 ^ v` is evaluated
+only up to `v = 2 ^ 24 = 16,777,216` (atom `v` is DIMACS variable `v + 1`).
+For a formula with a larger atom the command fails with the kernel error "the
+kernel refused to evaluate `Nat.pow` because the result would exceed the
+maximum numeral size".
 
 ## Parallel cube-and-conquer
 
@@ -397,30 +545,51 @@ complete worked example.
 
 - **Native mode** (default): the Lean kernel and the compiler. Each imported
   theorem carries one `native_decide` axiom, visible under `#print axioms`.
-- **Kernel mode** (`+kernel`): the Lean kernel alone. The axiom check (below)
-  rejects every axiom whose name has a `_native` component or is one of the
-  global native-evaluation axioms of earlier Lean versions
+- **Kernel mode** (`+kernel`, `+rup`): the Lean kernel alone. The axiom
+  check (below) rejects every axiom whose name has a `_native` component or
+  is one of the global native-evaluation axioms of earlier Lean versions
   (`Lean.ofReduceBool`, `Lean.ofReduceNat`, `Lean.trustCompiler`; none of
-  them exists in Lean v4.36.0), also when a constant of the statement uses
+  them exists in Lean v4.37.0), also when a constant of the statement uses
   it, and allows the standard axioms and the other axioms of the constants of
-  the statement, in every mode. So `lrat_reflect +kernel` and `lrat_decide +kernel`, whose statement is
-  a CNF literal of core constants, use no native evaluation; for
-  `lrat_reflect_cnf +kernel` this holds only up to what the constants of the
+  the statement, in every mode. So `lrat_reflect +kernel`, `lrat_reflect +rup`
+  and `lrat_decide +kernel`, whose statement is a CNF literal of core
+  constants, use no native evaluation; for `lrat_reflect_cnf +kernel` and
+  `lrat_reflect_cnf +rup` this holds only up to what the constants of the
   user's statement carry (an axiom of theirs is allowed, also one of native
-  evaluation under a name the check does not know). It is slower and embeds the CNF as a literal
-  term (clauses as `CNF.Clause.ofLiterals [...]`). Its checker
-  (`LRATCatcher.checkKernel`, full RAT) has its own soundness proof against
-  the CNF lemmas of Lean core. It is designed after the native checker;
-  agreement is tested, not proved, and it accepts some certificates the
-  native checker rejects (a hint clause containing an atom in both
-  polarities; see `LRATCatcher/Kernel.lean`). Use it as a trust dial.
+  evaluation under a name the check does not know). Kernel mode is slower
+  than native mode, and with `+kernel` and in the file mode of `+rup` the CNF
+  is embedded as a literal term (clauses as `CNF.Clause.ofLiterals [...]`). The checker
+  of `+kernel` (`LRATCatcher.checkKernel`, full RAT) has its own soundness
+  proof against the CNF lemmas of Lean core. It is designed after the native
+  checker; agreement is tested, not proved, and it accepts some certificates
+  the native checker rejects (a hint clause containing an atom in both
+  polarities; see `LRATCatcher/Kernel.lean`). The checker of `+rup`
+  (`LRATCatcher/Rup.lean`, RUP steps only) has its own soundness proof as
+  well (`unsat_of_parts`, section
+  [Kernel mode for RUP certificates](#kernel-mode-for-rup-certificates-rup)).
+  Use kernel mode as a trust dial.
 
-In both modes the trusted statement contains the DIMACS parser, the CNF, or
+In every mode the trusted statement contains the DIMACS parser, the CNF, or
 both, so the theorem says exactly what the input files say.
 
+With the option `debug.skipKernelTC` set, declarations are added without the
+kernel's type check, so a kernel-mode proof of a false statement would be
+accepted. The kernel-mode commands (`+kernel` and `+rup`) therefore fail when
+the option is set in the options in effect at the command: a `set_option …
+in` before the command, a `set_option` earlier in the file, or
+`-Ddebug.skipKernelTC=true` on the command line (`Tests/Negative/N16.lean`,
+`Tests/Negative/N17.lean`). A known gap: a user macro that rewrites the
+`theorem` command generated by `lrat_reflect +kernel`, `lrat_reflect_cnf
++kernel` or `lrat_decide +kernel` so that it sets the option inside it is not
+detected, and the declarations of that command are then not checked by the
+kernel. `+rup` is not affected: its auxiliary lemmas are added and checked
+outside user syntax with the option forced off, and the statement of the
+final theorem is compared with the statement of the kernel-checked
+`name.unsat`.
+
 Commands whose statement is determined by a file or by numbers (`lrat_reflect`
-and `lrat_decide` in both modes, `lrat_cover_reflect`, `lrat_stream`,
-`schur_lrat`, `ramsey_lrat`) elaborate the theorem at the use site and then
+in all three modes, `lrat_decide` in both modes, `lrat_cover_reflect`,
+`lrat_stream`, `schur_lrat`, `ramsey_lrat`) elaborate the theorem at the use site and then
 compare its declared type with an `Expr` built without elaboration from the
 file content and the numbers (`elabTheoremChecked` in
 `LRATCatcher/Reflect.lean`; syntactic equality, not definitional equality). If
@@ -440,7 +609,9 @@ take a user term (`lrat_reflect_cnf`, `lrat_cover_reflect_cnf`,
 `lrat_stream_cnf`, `lrat_stream_cnf_compact`) state the theorem about what that
 term elaborates to in the context of use, instances, notation, macros and open
 namespaces included; `K` of `lrat_stream_cnf_compact` is an input of the check,
-not part of the statement. In case of doubt, read a statement with `#print` or
+not part of the statement. For `lrat_reflect_cnf +rup` the declared type is
+also compared with the statement checked by the kernel for `name.unsat`,
+which contains the same elaborated term. In case of doubt, read a statement with `#print` or
 `set_option pp.explicit true`.
 
 Every command, those that take a user term included, also checks the axioms of
@@ -548,11 +719,14 @@ installs compiled-code replacements (`implemented_by`, `extern`, `export`,
 proofs mention can make native evaluation compute something other than the
 kernel term, as with `native_decide` in plain Lean; an axiom that such code
 adds under the name of a native-evaluation axiom counts as one. A macro on a
-whole command is outside the checks as well (see above). The reader of a
+whole command is outside the checks as well (see above). With Lean's public
+meta API (`Environment.addDeclCore` with `doCheck := false`), declarations
+can be added from any file without the kernel's check. The library has no
+guard against that, in any of its commands. The reader of a
 development therefore checks its imports and non-generated files for such
 declarations, for example with
 
-    grep -rnwE 'axiom|implemented_by|extern|export|csimp|init|builtin_init|initialize|builtin_initialize|_unsafe_rec|addDecl|modifyEnv|elab|elab_rules|macro|macro_rules|run_cmd|run_elab|run_meta|#eval|unsafe' --include='*.lean' DIR
+    grep -rnwE 'axiom|implemented_by|extern|export|csimp|init|builtin_init|initialize|builtin_initialize|_unsafe_rec|addDecl|addDeclCore|modifyEnv|elab|elab_rules|macro|macro_rules|run_cmd|run_elab|run_meta|#eval|unsafe' --include='*.lean' DIR
 
 Certificate files are read at elaboration time and are not tracked as Lake
 build dependencies, so after editing a `.cnf` or `.lrat`, `lake build`
@@ -566,6 +740,28 @@ neither writes an `.olean`, so a later `lake build` still replays the old
 result.
 
 ## Changes for downstream users
+
+Version 0.4.0 (tag `v0.4.0`), relative to version 0.3.2:
+
+- **Lean version.** Lean v4.37.0 (version 0.3.x: v4.36.0). The CaDiCaL
+  binary bundled with the toolchain, the default solver of `lrat_decide` and
+  `lrat_stream`, changed with it (section "Requirements").
+- **New kernel mode `+rup`.** With `lrat_reflect +rup name "f.cnf" "f.lrat"
+  [chunk]` and `lrat_reflect_cnf +rup name (cnfTerm) "f.cnf" "f.lrat"
+  [chunk]`, RUP-only certificates are checked in the kernel in chunks, with
+  the statements of `+kernel` (section
+  [Kernel mode for RUP certificates](#kernel-mode-for-rup-certificates-rup)).
+  New modules `LRATCatcher.Rup` and `LRATCatcher.RupCmd`, both imported by
+  `LRATCatcher`.
+- **Kernel mode refuses `debug.skipKernelTC`.** A `+kernel` or `+rup`
+  command fails when the option `debug.skipKernelTC` is set in the options in
+  effect at the command, also from the command line (section "Trust base").
+  The error is ``<cmd>: the option `debug.skipKernelTC` is set: with it the
+  kernel adds declarations without checking them, so kernel mode does not
+  run; the theorem was not added``.
+- **Tests.** `RupTest` in `scripts/run_all_tests.sh`, and
+  `Tests/Negative/N16.lean` and `N17.lean` in `scripts/soundness_tests.sh`
+  (section "Build").
 
 Version 0.3.2 (tag `v0.3.2`), relative to version 0.3.1:
 
@@ -689,13 +885,13 @@ Add lrat-catcher as a dependency in your `lakefile.toml`:
 [[require]]
 name = "LRATCatcher"
 git = "https://github.com/leansolving/lrat-catcher"
-rev = "v0.3.2"   # a release tag
+rev = "v0.4.0"   # a release tag
 ```
 
 The equivalent in a Lean `lakefile.lean`:
 
 ```lean
-require LRATCatcher from git "https://github.com/leansolving/lrat-catcher" @ "v0.3.2"
+require LRATCatcher from git "https://github.com/leansolving/lrat-catcher" @ "v0.4.0"
 ```
 
 ### Use from a downstream project

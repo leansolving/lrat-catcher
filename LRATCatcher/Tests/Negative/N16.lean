@@ -16,9 +16,9 @@ import LRATCatcher.RupCmd
     * `fakeTerm`, `fakeLen`: a satisfiable user term that differs from the
       DIMACS file `tiny.cnf` given with it (`fakeTerm`: the last clause
       replaced, `fakeLen`: the last clause dropped); the emitter builds a
-      valid refutation of the file, the kernel evaluates the term and rejects
-      it (`fakeTerm`: the input check `fakeTerm.inp`, `fakeLen`: the start
-      index of the steps in `fakeLen.refute`);
+      valid refutation of the file; the kernel rejects the input check
+      `name.inp` (literal sets and number of clauses), and the command names
+      the file in its error (`fakeList` below: the same with a list term);
     * `driftFile`: a syntax handler changes the elaborated statement of file
       mode (atom 1 becomes atom 0); the statement check rejects it;
     * `ratFile`, `ratTerm`: a certificate with RAT steps (`rat.lrat`);
@@ -121,6 +121,14 @@ lrat_reflect_cnf +rup skipRup (fakeN16) "LRATCatcher/Tests/tiny.cnf"
 set_option debug.skipKernelTC true in
 lrat_reflect_cnf +kernel skipKernel (fakeN16) "LRATCatcher/Tests/tiny.lrat"
 
+-- `fakeList`: the clauses of `fakeN16` as a term `CNF.mk (List.map ofLiterals L).toArray`
+-- (the kernel compares the table with `L`)
+lrat_reflect_cnf +rup fakeList
+  (Std.Sat.CNF.mk (List.map Std.Sat.CNF.Clause.ofLiterals
+    [[(0, true), (1, true)], [(0, false), (1, true)], [(0, true), (1, false)],
+     [(0, true), (1, true)]]).toArray)
+  "LRATCatcher/Tests/tiny.cnf" "LRATCatcher/Tests/tiny.lrat"
+
 open Lean in
 /-- The constants of the environment whose name has prefix `p`. -/
 def withPrefix (env : Environment) (p : Name) : List Name :=
@@ -134,7 +142,7 @@ run_meta do
     throwError "control: the search did not find the constants of ctlRup: {ctl}"
   for n in [`forgedFile, `dropFile, `dropTerm, `altFile, `fakeTerm, `fakeLen, `driftFile,
       `ratFile, `ratTerm, `zeroFile, `zeroTerm, `sectTerm, `macroTerm, `q16, `skipRup,
-      `skipKernel] do
+      `skipKernel, `fakeList] do
     let found := withPrefix env n
     unless found.isEmpty do throwError "constants remain for {n}: {found}"
   logInfo m!"N16_ABSENT_CHECKED (control found {ctl.length} constants of ctlRup)"
